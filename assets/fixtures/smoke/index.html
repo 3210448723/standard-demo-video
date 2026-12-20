@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1920, initial-scale=1">
+  <title>通用任务分派演示样例</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1220;
+      --panel: #111c31;
+      --line: #243754;
+      --text: #edf4ff;
+      --muted: #8ea4c7;
+      --cyan: #43d6d1;
+      --blue: #58a6ff;
+      --amber: #ffcb6b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      width: 1920px;
+      height: 1080px;
+      overflow: hidden;
+      background: radial-gradient(circle at 75% 5%, #17325b 0, var(--bg) 36%);
+      color: var(--text);
+      font: 24px/1.5 "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    }
+    .shell { display: grid; grid-template-columns: 300px 1fr; height: 100%; }
+    aside {
+      border-right: 1px solid var(--line);
+      padding: 44px 32px;
+      background: rgba(8, 15, 28, .78);
+    }
+    .brand { font-size: 30px; font-weight: 700; letter-spacing: 2px; color: var(--cyan); }
+    .nav { margin-top: 52px; display: grid; gap: 18px; }
+    .nav div { padding: 16px 22px; color: var(--muted); border-radius: 12px; }
+    .nav .active { color: var(--text); background: #1c3153; border-left: 4px solid var(--cyan); }
+    main { padding: 44px 64px 100px; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 34px; }
+    h1 { margin: 0; font-size: 48px; letter-spacing: 2px; }
+    .sub { color: var(--muted); margin-top: 6px; font-size: 22px; }
+    .status { padding: 10px 22px; border: 1px solid #2a6c68; background: #123c3b; color: #8ff3ea; border-radius: 999px; }
+    .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 22px; margin-bottom: 28px; }
+    .card { background: valid; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 26px 28px; }
+    .card .label { color: var(--muted); font-size: 21px; }
+    .card .value { font-size: 48px; font-weight: 700; margin-top: 8px; color: #fff; }
+    .card .foot { color: var(--cyan); font-size: 20px; margin-top: 4px; }
+    .grid { display: grid; grid-template-columns: 1.3fr .9fr; gap: 24px; }
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 20px; padding: 28px 30px; }
+    h2 { margin: 0 0 22px; font-size: 30px; }
+    table { width: 100%; border-collapse: collapse; }
+    th { text-align: left; color: var(--muted); font-weight: 500; font-size: 20px; padding: 0 12px 14px; }
+    td { padding: 18px 12px; border-top: 1px solid var(--line); font-size: 23px; }
+    .tag { color: var(--amber); }
+    .bar { height: 12px; background: #223452; border-radius: 8px; overflow: hidden; margin-top: 12px; }
+    .bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--blue)); border-radius: 8px; }
+    .steps { display: grid; gap: 18px; }
+    .step { display: grid; grid-template-columns: 48px 1fr; gap: 16px; align-items: start; }
+    .num { width: 42px; height: 42px; border-radius: 50%; background: #19375d; color: #9ed0ff; display: grid; place-items: center; font-weight: 700; }
+    .footer {
+      position: absolute; left: 364px; bottom: 22px; color: #6f86aa; font-size: 18px;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside>
+      <div class="brand">DEMO SUITE</div>
+      <div class="nav">
+        <div>运营总览</div>
+        <div class="active" id="nav-tasks">任务中心</div>
+        <div>设备管理</div>
+        <div>数据报表</div>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <div>
+          <h1 id="page-title">今日任务计划</h1>
+          <div class="sub" id="page-sub">规则引擎 · 全流程自动演示</div>
+        </div>
+        <div class="status" id="status">方案已生成</div>
+      </header>
+      <section class="metrics" id="metrics"></section>
+      <section class="grid">
+        <div class="panel">
+          <h2 id="table-title">执行计划明细</h2>
+          <table>
+            <thead><tr><th>区域</th><th>执行单元</th><th>计划量</th><th>状态</th></tr></thead>
+            <tbody id="table-body"></tbody>
+          </table>
+        </div>
+        <div class="panel">
+          <h2 id="side-title">分派过程</h2>
+          <div class="steps" id="steps"></div>
+        </div>
+      </section>
+      <div class="footer">Skill 本地烟雾测试页面 · 数据为脱敏样例</div>
+    </main>
+  </div>
+  <script>
+    const view = new URLSearchParams(location.search).get("view") || "normal";
+    const data = {
+      normal: {
+        title: "今日标准任务计划",
+        sub: "执行单元 A-01 状态正常 · 已生成完整计划",
+        status: "分派完成",
+        metrics: [
+          ["计划总量", "2,520.0 单位", "预计完成率 100%"],
+          ["执行单元任务", "28 项", "平均周期 1.8 天"],
+          ["执行计划明细", "4 项", "全部满足能力约束"],
+          ["资源库存与预计补给", "1,860 单位", "库存处于安全区间"]
+        ],
+        tableTitle: "执行计划明细",
+        rows: [
+          ["R01", "执行单元 A-01", "860 单位", "已平衡"],
+          ["R02", "执行单元 A-02", "640 单位", "已平衡"],
+          ["R03", "执行单元 A-03", "520 单位", "已平衡"],
+          ["R04", "执行单元 A-04", "500 单位", "已平衡"]
+        ],
+        sideTitle: "分派过程",
+        steps: ["对象匹配", "参数复核", "能力约束校验", "生成执行计划", "汇总计划明细"]
+      },
+      anomaly: {
+        title: "变更任务计划",
+        sub: "执行单元 A-01 标记异常并保留启用 · 实施降级方案",
+        status: "变更方案",
+        metrics: [
+          ["计划总量", "2,297.4 单位", "较基准减少 222.6 单位"],
+          ["可用执行单元", "1 个", "异常对象保留启用"],
+          ["执行计划明细", "4 项", "能力约束重新平衡"],
+          ["资源库存与预计补给", "1,860 单位", "预计补给 1,420 单位"]
+        ],
+        tableTitle: "执行计划明细",
+        rows: [
+          ["R01", "执行单元 A-01", "760 单位", "承接转移"],
+          ["R02", "执行单元 A-02", "580 单位", "已平衡"],
+          ["R03", "执行单元 A-03", "480 单位", "已平衡"],
+          ["R04", "执行单元 A-04", "477.4 单位", "已平衡"]
+        ],
+        sideTitle: "变更处理步骤",
+        steps: ["选择标记异常", "保留启用并标记异常", "复核参数覆盖", "重新推演计划", "输出变更结果"]
+      },
+      summary: {
+        title: "任务参数覆盖复核",
+        sub: "两个相似对象均标记异常，保留启用，不做停用处理",
+        status: "等待确认",
+        metrics: [
+          ["目标对象", "2 个", "A-01 执行单元"],
+          ["处理方式", "标记异常", "不自动停用"],
+          ["补充说明", "可选项", "本次保持为空"],
+          ["参数覆盖", "已启用", "仅作用于本次任务"]
+        ],
+        tableTitle: "参数覆盖明细",
+        rows: [
+          ["A-01 执行单元", "标记异常", "保留启用", "等待确认"],
+          ["执行单元（A-01）", "标记异常", "保留启用", "等待确认"],
+          ["吞吐能力参数", "覆盖", "降低 10%", "可撤销"],
+          ["班次时间", "读取主数据", "8 小时", "不变"]
+        ],
+        sideTitle: "说明字段",
+        steps: ["补充说明用于向演示人员解释本次覆盖", "可选填，不强制填写", "确认后生成覆盖记录", "撤销后恢复主数据", "可重新发起任务"]
+      }
+    }[view] || null;
+    if (!data) location.replace("?view=normal");
+    document.getElementById("page-title").textContent = data.title;
+    document.getElementById("page-sub").textContent = data.sub;
+    document.getElementById("status").textContent = data.status;
+    document.getElementById("metrics").innerHTML = data.metrics.map(m =>
+      `<div class="card"><div class="label">${m[0]}</div><div class="value">${m[1]}</div><div class="foot">${m[2]}</div></div>`
+    ).join("");
+    document.getElementById("table-title").textContent = data.tableTitle;
+    document.getElementById("table-body").innerHTML = data.rows.map(r =>
+      `<tr>${r.map((v, i) => `<td class="${i === r.length - 1 ? "tag" : ""}">${v}</td>`).join("")}</tr>`
+    ).join("");
+    document.getElementById("side-title").textContent = data.sideTitle;
+    document.getElementById("steps").innerHTML = data.steps.map((s, i) =>
+      `<div class="step"><div class="num">${i + 1}</div><div>${s}</div></div>`
+    ).join("");
+    document.body.dataset.ready = "true";
+  </script>
+</body>
+</html>

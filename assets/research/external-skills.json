@@ -1,0 +1,419 @@
+{
+  "schema": 1,
+  "snapshot_date": "2026-12-18",
+  "policy": {
+    "runtime_dependency": false,
+    "auto_install": false,
+    "activation": "explicit-user-request-only",
+    "network_access_from_core": false,
+    "copy_policy": "Prefer concept adaptation with attribution; do not copy source or assets without license verification and security review.",
+    "safe_workspace": "Use external tools in a separate workspace for read-only QC or pre-production preparation; never mutate frozen takes, renders, drafts, manifests, or delivery evidence.",
+    "license_note": "Star counts are a dated GitHub activity snapshot, not a quality guarantee. Verify the repository license and current commit again before relying on or reusing anything."
+  },
+  "stage_labels": {
+    "planning": "策划、演示命题、分镜与审批",
+    "capture": "录屏、浏览器舞台与素材采集",
+    "editing": "剪辑、节奏、声音与素材加工",
+    "qc": "物理质检、审片与交付核验",
+    "draft": "剪映/CapCut 草稿结构与导出",
+    "motion": "程序化动效与宣传片",
+    "discovery": "Skill 索引与继续调研入口"
+  },
+  "skills": [
+    {
+      "id": "ffmpeg-skill",
+      "name": "ffmpeg-skill",
+      "url": "https://github.com/kajisho5/ffmpeg-skill",
+      "stars": "约 17.6k",
+      "license": "MIT",
+      "commit": "2ef3c9fa1e3f95d5ce3ffc7175b12fea5a429954",
+      "review_depth": "deep",
+      "stages": ["editing", "qc"],
+      "use_when": "需要对素材做复杂 FFmpeg 处理、平台规范导出或独立只读媒体质检时作为可选工具参考。",
+      "strengths": [
+        "41 个本地 FFmpeg 工具及统一路由",
+        "从实际代码生成的机器可读 contract 与 doctor",
+        "probe → dry-run/plan → 最小重编码 → verify → look 的固定流程",
+        "稳定接口、退出码、错误分类、弃用策略和回归测试文化",
+        "明确区分测量/执行工具与需要人类判断的审美决定"
+      ],
+      "borrowed": [
+        "机器可读契约应由运行时代码和测试校验，而不是只写在文档里",
+        "物理质检与主观判断分离；扫描无命中只能说明未触发当前规则",
+        "优先无损、保留原素材、可重复输入输出与结构化报告"
+      ],
+      "integrated_as": [
+        "dv contract --json",
+        "verify.py 的 47+ 项阻断检查与 quality_advisory 非阻断提示",
+        "media.py 的物理扫描与 references/external-skills.md 的研究方法"
+      ],
+      "optional_use": "在独立临时目录对未冻结素材做预处理，或对成片做只读补充质检；结果只作为建议或经批准后重新进入 dv 流程，不能替代冻结 take 或直接改写成片。",
+      "limits": "不负责真实业务页面登录、审批冻结、项目书、Windows TTS、剪映音色边界或可编辑草稿治理；执行编辑不等于批准交付。",
+      "copy_policy": "concept-only"
+    },
+    {
+      "id": "video-recap-skills",
+      "name": "video-recap-skills",
+      "url": "https://github.com/zenstory-ai/video-recap-skills",
+      "stars": "约 698",
+      "license": "MIT",
+      "commit": "0c44d86a2bcd0f1f9f26d14386ccb8d8549d187d",
+      "review_depth": "deep",
+      "stages": ["planning", "editing", "qc", "draft"],
+      "use_when": "要对已有长视频做解说剪辑、自动转写/TTS、逐镜选材或参考统一 timeline.json 与剪映导出结构时。",
+      "strengths": [
+        "以单一 canonical timeline.json 作为机器事实源",
+        "原子 CLI 拆分探测、转写、TTS、渲染、检查和剪映导出",
+        "开工前风险披露与需求确认，避免开始后才发现缺口",
+        "7 项物理体检与 review_hints 分离，明确不伪装审美判断",
+        "远程服务显式披露与本地优先模式"
+      ],
+      "borrowed": [
+        "单一时间线事实源与版本/资源一致性思想",
+        "阻断项与建议项分离；自动体检不能替代人工通看",
+        "预检先说明缺口、风险、隐藏网络/付费依赖和替代方案",
+        "关键画面抽帧必须覆盖片头、片尾、旁白和结构转折"
+      ],
+      "integrated_as": [
+        "timeline.json / render.json / voice manifest 的绑定与哈希核验",
+        "preflight 缺项与配置说明",
+        "quality_advisory 中的静止、长静音和覆盖提示",
+        "联系表补充重点框/再取景入出点和保留 must_show 抽帧"
+      ],
+      "optional_use": "若任务偏向视频解说/二次创作或需要跨机剪映导出，可在独立工程中按其流程运行；不要把它生成的成片当作真实系统的干净 V1 素材，除非用户明确另行审批。",
+      "limits": "面向视频解说而非真实业务系统录屏；没有本 Skill 的项目审批冻结、环境漂移、业务断言、独立会话和剪映人工音色门控。",
+      "copy_policy": "concept-only"
+    },
+    {
+      "id": "oil-studio-skill",
+      "name": "oil-studio-skill",
+      "url": "https://github.com/oil-oil/oil-studio-skill",
+      "stars": "约 43",
+      "license": "MIT",
+      "commit": "665c2b91d5fe96adc9d64c7bf883ba41028cd067",
+      "review_depth": "deep",
+      "stages": ["capture", "editing", "qc"],
+      "use_when": "用户本机已安装 Oil Studio，且需要桌面应用录屏、自动缩放/点击波纹、镜头提案或批量录屏审片时。",
+      "strengths": [
+        "真实应用录制与 CDP 浏览器舞台，禁止录制 Agent 控制条/恢复提示",
+        "录制前画布比例、可读性和干净浏览器配置守卫",
+        "点击前显式申报位置，成片光标不依赖真实鼠标轨迹",
+        "提案先 validate 再 submit，回执区分 autoApplied 与等待确认",
+        "录后按片段边界和关键节拍做视觉抽查，硬错误与建议性 warning 分离"
+      ],
+      "borrowed": [
+        "干净临时浏览器配置与 forbidden_text，防止恢复页面气泡、自动化浮层或系统通知入镜",
+        "录制动作先脚本化申报，画面和光标位置可重复",
+        "按片段边界、重点框和再取景入出点抽帧审片",
+        "自动审计只做结构体检，必须看图确认实际画面"
+      ],
+      "integrated_as": [
+        "browser.steps 显式动作与 isolated 会话默认值",
+        "verify.py 联系表边界抽帧与重点框/入出点优先级",
+        "quality_advisory 非阻断提示与人工验收清单",
+        "环境与适配文档中的干净 profile、比例和录后抽查规则"
+      ],
+      "optional_use": "在用户明确要求且有 Oil Studio 的 Windows/macOS 环境时，可作为独立录制/精剪方案；若要把原始录屏交给 dv，必须未带外部叠加层并通过 file.manual 媒体规格校验。",
+      "limits": "依赖专有 Oil Studio 客户端和本机录制授权；其导出成片通常已含缩放/光标/字幕，不能冒充干净 V1；不提供 dv 的审批冻结和剪映六轨音色门控。",
+      "copy_policy": "concept-only"
+    },
+    {
+      "id": "demo-director",
+      "name": "demo-director",
+      "url": "https://github.com/precious112/demo-director",
+      "stars": "约 14",
+      "license": "MIT",
+      "commit": "97a7ca9cf57a31069046f90e5714e4e2ccbd1775",
+      "review_depth": "deep",
+      "stages": ["planning", "editing", "qc"],
+      "use_when": "需要把演示命题、分镜、镜头运动、界面保真和逐帧审片写成可审阅计划时。",
+      "strengths": [
+        "storyboard 计划文件 + 审阅页 + 明确批准门",
+        "真实界面保真的硬规则：真实组件、真实文本、真实密度与状态",
+        "单一稳定镜头操作者：一次只做一个移动，光标指向所讲对象",
+        "帧、动作、文案、真实性和无障碍五类审片清单"
+      ],
+      "borrowed": [
+        "批准门必须绑定可审阅的项目书/分镜，而不是聊天口头同意",
+        "真实界面优先；不要用装饰性动效掩盖业务证据",
+        "镜头移动/再取景服务于定位与证据，且需抽查入点、稳定点和出点",
+        "字幕与页面文本必须来自真实产品内容，不能用宣传词替代"
+      ],
+      "integrated_as": [
+        "approval → freeze 冻结门",
+        "theme/reference_image 主题与真实界面核对",
+        "reframes/annotations/cursor 的互斥与时长规则",
+        "人工验收清单的冷启动、静音、原速和边界抽帧审阅"
+      ],
+      "optional_use": "可作为分镜策划或审片方法参考；若其渲染脚本用于真实系统演示，会重构成模拟页面，默认不应用于替代本 Skill 的真实录屏。",
+      "limits": "偏脚本化重建和动效演示，不是真实登录业务系统的自动采集流水线；不提供剪映草稿和 Windows TTS。",
+      "copy_policy": "concept-only"
+    },
+    {
+      "id": "demo-video-playbook",
+      "name": "demo-video-playbook",
+      "url": "https://github.com/somewherelostt/demo-video-playbook",
+      "stars": "约 4",
+      "license": "MIT",
+      "commit": "aaa2f210ba7f65ce6dbe2387c662cecba81e36ce",
+      "review_depth": "deep",
+      "stages": ["planning", "qc"],
+      "use_when": "在录制前需要确定演示命题、真假边界、证据链、失败回退和审片结论等级时。",
+      "strengths": [
+        "demo thesis：为特定观众展示一个任务从 before 到 after 的最小诚实证据",
+        "truth map：每条声明分为 verified / conditional / excluded",
+        "proof spine：初始状态 → 有意义动作 → 产品响应 → 结果 → 验证",
+        "shot contract 包含起始状态、动作、台词、状态变化、证据与 reset path",
+        "审片最早结论顺序：replan → re-record → recut → ready",
+        "clarity gate：冷启动、静音、带声音、最小播放尺寸"
+      ],
+      "borrowed": [
+        "覆盖矩阵必须有内容且验证证据，而不是可以跳过",
+        "每个演示片段都必须有可观察证据和真实术语，不能只念界面",
+        "把静音也看得懂、不能靠后期掩盖产品 Bug 写成门控",
+        "审片先找最早失效环节，再讨论润色"
+      ],
+      "integrated_as": [
+        "coverage 必填校验与 verify 覆盖矩阵",
+        "must_say / must_show / allow_variation / browser.steps 证据门控",
+        "quality_advisory 的 unmapped_segment 提示",
+        "人工验收清单的判定顺序与冷启动/静音检查"
+      ],
+      "optional_use": "适合作为新演示项目启动前的策划清单或录后回看提纲；它是 playbook，不是自动采集器，若使用其模板，把结果填回 project.yaml 后再走 dv 审批冻结。",
+      "limits": "主要是规范/方法论，不是端到端自动化实现；不处理 Windows 浏览器会话、TTS、剪映草稿和媒体哈希。",
+      "copy_policy": "concept-only"
+    },
+    {
+      "id": "editing-videos",
+      "name": "editing-videos",
+      "url": "https://github.com/joshcirre/editing-videos",
+      "stars": "约 4",
+      "license": "MIT",
+      "commit": "f9133471e02eebf4868dbfc3dc6ff797f884efa2",
+      "review_depth": "deep",
+      "stages": ["editing", "qc"],
+      "use_when": "需要剪辑节奏、静音/冻结检测、转场连拍审片、成片与草稿比对时。",
+      "strengths": [
+        "先判断视频意图与受众，再决定节奏、删减和润色",
+        "silences、cut-candidates、check 等可选扫描脚本，明确扫描局限",
+        "在切点和图层边缘输出连拍帧，防止一张静图掩盖闪帧或遮挡",
+        "冻结、黑屏、响度和缺声提示只定位人工复核点，不伪装审美判断",
+        "交接说明明确‘扫描未发现’不等于一切正确"
+      ],
+      "borrowed": [
+        "加入 freezedetect 静止区间与 silencedetect 长静音区间作为非阻断提示",
+        "联系表优先保留 must_show 证据帧，再补充重点框和再取景入出点",
+        "把扫描限制写入报告和人工清单，防止过度信任自动检查",
+        "核对旁白/音轨边界，避免截字、突然静音或爆音"
+      ],
+      "integrated_as": [
+        "media.py 的 static_intervals / silence_intervals",
+        "verify.py 的 quality_advisory 与联系表边界帧优先级",
+        "人工验收清单的原速/边界/静音审阅和扫描局限提示"
+      ],
+      "optional_use": "当作独立只读 QC 工具包，在交付前对成片运行其扫描或看连拍条，作为人工复核的辅助证据；不要把其编辑器默认值当成本项目的交付规格。",
+      "limits": "部分脚本依赖 Node/FFmpeg，有些检测有误报/漏报（如静帧、软切、故意闪切）；不能替代业务正确性和产品 Bug 判断。",
+      "copy_policy": "concept-only"
+    },
+    {
+      "id": "capcut-mate",
+      "name": "capcut-mate",
+      "url": "https://github.com/Hommy-master/capcut-mate",
+      "stars": "约 2.3k",
+      "license": "Apache-2.0",
+      "commit": "fa96bffa4683de491eda00f3c331f929ef24fc07",
+      "review_depth": "deep",
+      "stages": ["draft"],
+      "use_when": "需要比较剪映/CapCut 草稿 API、跨平台服务化草稿生成或批量草稿调用时。",
+      "strengths": [
+        "FastAPI + Pydantic 的草稿 REST API 结构",
+        "文档覆盖草稿、视频、音频、字幕、关键帧、遮罩等接口",
+        "时间线统一使用微秒，接口参数有 schema 校验",
+        "把草稿编辑能力封装成可组合工具调用"
+      ],
+      "borrowed": [
+        "草稿数据结构、微秒计时和轨道/素材分层契约",
+        "参数校验先行、错误响应可机器读",
+        "外部服务化能力只能显式启用，不能偷偷联网或上传素材"
+      ],
+      "integrated_as": [
+        "draft.py 的微秒时间线与六轨结构验证",
+        "verify.py 的草稿资源/轨道/manifest 绑定",
+        "外部 Skill 目录中的按需服务化选项"
+      ],
+      "optional_use": "仅在用户明确同意独立部署本地服务、接受其依赖和可能的云端上传/渲染费用时使用；默认 dv 仍使用本地 vendored 库，不调用远程上传或云渲染。",
+      "limits": "主要是草稿生成服务，不含真实业务录制、审批冻结、Windows TTS 和剪映人工音色确认；README 中部分上传/云渲染接口涉及费用或外部服务，必须显式授权。",
+      "copy_policy": "concept-only"
+    },
+    {
+      "id": "video-shotcraft",
+      "name": "video-shotcraft",
+      "url": "https://github.com/Vincentwei1021/video-shotcraft",
+      "stars": "约 27.8k",
+      "license": "Apache-2.0",
+      "commit": null,
+      "review_depth": "overview",
+      "stages": ["motion"],
+      "use_when": "需要 Remotion 镜头配方或宣传动效实现参考时。",
+      "strengths": ["Remotion 镜头配方与导出示例"],
+      "borrowed": ["只记录为后续动效/宣传片参考；不进入真实录屏主链路"],
+      "integrated_as": [],
+      "optional_use": "独立宣传片或动效任务中由用户明确选用；不能替代真实产品录屏。",
+      "limits": "偏 Remotion 程序化宣传动效，不适合本 Skill 的真实界面证据链。",
+      "copy_policy": "link-only"
+    },
+    {
+      "id": "vorec-plugins",
+      "name": "vorec-plugins",
+      "url": "https://github.com/MustaphaSteph/vorec-plugins",
+      "stars": "约 12",
+      "license": "MIT",
+      "commit": null,
+      "review_depth": "overview",
+      "stages": ["capture"],
+      "use_when": "需要隔离浏览器录制与清理流程的额外参考时。",
+      "strengths": ["录屏教程 Skill 的隔离浏览器配置与清理流程"],
+      "borrowed": ["用于对照浏览器隔离和录制后清理；主体已由本 Skill 的 isolated 会话实现"],
+      "integrated_as": [],
+      "optional_use": "仅在用户明确选择其录制环境时作为独立参考，不自动安装。",
+      "limits": "缺少本 Skill 的版本/验收/剪映音色体系。",
+      "copy_policy": "link-only"
+    },
+    {
+      "id": "awesome-claude-video-skills",
+      "name": "awesome-claude-video-skills",
+      "url": "https://github.com/zhuyansen/awesome-claude-video-skills",
+      "stars": "约 3.9k",
+      "license": "NOASSERTION",
+      "commit": null,
+      "review_depth": "overview",
+      "stages": ["discovery"],
+      "use_when": "需要继续寻找专项视频 Skill/仓库的索引和安全分级入口时。",
+      "strengths": ["约 180 个视频 Skills/仓库索引与安全分级，适合继续调研"],
+      "borrowed": ["仅作为发现清单；不复制代码或资产"],
+      "integrated_as": [],
+      "optional_use": "作为人工阅读的继续调研入口；许可未明确时仅查看概念，不复制实现。",
+      "limits": "索引聚合，不是可直接运行的生产流水线；许可声明为 NOASSERTION。",
+      "copy_policy": "link-only"
+    },
+    {
+      "id": "MakeMyClip-editor",
+      "name": "MakeMyClip/editor",
+      "url": "https://github.com/MakeMyClip/editor",
+      "stars": "约 116",
+      "license": "MIT",
+      "commit": null,
+      "review_depth": "overview",
+      "stages": ["editing", "qc"],
+      "use_when": "需要离线剪辑、whisper.cpp 转写或联系表/时间线检查参考时。",
+      "strengths": ["离线 FFmpeg + whisper.cpp、时间线检查、contact sheet、响度与工程导出"],
+      "borrowed": ["对照离线质检验证与联系表设计；不直接引入其编辑器"],
+      "integrated_as": [],
+      "optional_use": "用户明确需要离线剪辑器时独立评估，不作为 dv 依赖。",
+      "limits": "更偏离线剪辑器，缺少本 Skill 的审批冻结和剪映音色门控。",
+      "copy_policy": "link-only"
+    },
+    {
+      "id": "Bomx-OpenVideo",
+      "name": "Bomx/OpenVideo",
+      "url": "https://github.com/Bomx/OpenVideo",
+      "stars": "约 375",
+      "license": "未明确声明",
+      "commit": null,
+      "review_depth": "link-only",
+      "stages": ["editing", "qc"],
+      "use_when": "继续调研 AI 视频制作、录屏脚本与 FFmpeg 字幕/QC 思路时。",
+      "strengths": ["AI 视频制作、录屏脚本与 FFmpeg 字幕/QC 思路可参考"],
+      "borrowed": ["只作为概念索引；许可未明确时只做阅读调研"],
+      "integrated_as": [],
+      "optional_use": "仅人工阅读；不得复制代码或整合进自动化流水线，除非先核清许可。",
+      "limits": "许可未明确声明。",
+      "copy_policy": "link-only"
+    },
+    {
+      "id": "Clipwing-skills",
+      "name": "Clipwing/skills",
+      "url": "https://github.com/Clipwing/skills",
+      "stars": "约 359",
+      "license": "未明确声明",
+      "commit": null,
+      "review_depth": "link-only",
+      "stages": ["editing"],
+      "use_when": "需要比较视频剪辑 Skill 的任务拆分方式时。",
+      "strengths": ["视频剪辑 Skills 集合，可比较任务拆分"],
+      "borrowed": ["仅人工比较，不复制实现"],
+      "integrated_as": [],
+      "optional_use": "仅调研阅读。",
+      "limits": "许可未明确声明。",
+      "copy_policy": "link-only"
+    },
+    {
+      "id": "hyperframes",
+      "name": "heygen-com/hyperframes",
+      "url": "https://github.com/heygen-com/hyperframes",
+      "stars": "变化较快",
+      "license": "以仓库为准",
+      "commit": null,
+      "review_depth": "link-only",
+      "stages": ["motion"],
+      "use_when": "需要 HTML/程序化视频渲染或动效参考时。",
+      "strengths": ["HTML 程序化视频渲染方向"],
+      "borrowed": ["仅保留外链；与本任务录制真实系统界面的目标不同"],
+      "integrated_as": [],
+      "optional_use": "独立动效任务中由用户明确选择；不进入 dv 主流程。",
+      "limits": "非真实界面采集/审批流水线，许可与能力以仓库当前版本为准。",
+      "copy_policy": "link-only"
+    },
+    {
+      "id": "remotion-dev-skills",
+      "name": "remotion-dev/skills",
+      "url": "https://github.com/remotion-dev/skills",
+      "stars": "变化较快",
+      "license": "以仓库为准",
+      "commit": null,
+      "review_depth": "link-only",
+      "stages": ["motion"],
+      "use_when": "需要 Remotion 程序化渲染 Skill 参考时。",
+      "strengths": ["Remotion 程序化渲染与 Skills 组织"],
+      "borrowed": ["仅保留外链；不替代真实录屏与可编辑剪映草稿"],
+      "integrated_as": [],
+      "optional_use": "独立动效任务中由用户明确选择；不进入 dv 主流程。",
+      "limits": "目标偏向程序化渲染，许可与能力以仓库当前版本为准。",
+      "copy_policy": "link-only"
+    },
+    {
+      "id": "capcut-mate-skill",
+      "name": "capcut-mate-skill",
+      "url": "https://github.com/Hommy-master/capcut-mate-skill",
+      "stars": "未核验",
+      "license": "未核验",
+      "commit": null,
+      "review_depth": "link-only",
+      "stages": ["draft"],
+      "use_when": "已选择 capcut-mate 生态并需要其面向大模型的 Skill 封装时。",
+      "strengths": ["由 capcut-mate README 指向的开箱即用剪辑 Skill"],
+      "borrowed": ["仅登记上游生态外链，尚未独立审阅"],
+      "integrated_as": [],
+      "optional_use": "仅在用户明确选择并完成许可/安全核验后使用；核心 dv 不依赖。",
+      "limits": "本轮未独立核验其内容、安全性与许可。",
+      "copy_policy": "link-only"
+    },
+    {
+      "id": "color-grading-skill",
+      "name": "kajisho5/color-grading-skill",
+      "url": "https://github.com/kajisho5/color-grading-skill",
+      "stars": "未核验",
+      "license": "未核验",
+      "commit": null,
+      "review_depth": "link-only",
+      "stages": ["editing"],
+      "use_when": "需要把调色判断与机械执行分离、或独立调色 Skill 时。",
+      "strengths": ["由 ffmpeg-skill 文档提及的调色 Skill，与机械执行分工一致"],
+      "borrowed": ["登记为后续调色方向参考；尚未独立审阅"],
+      "integrated_as": [],
+      "optional_use": "仅在用户明确要求调色时独立评估；不影响当前录屏主链路。",
+      "limits": "本轮未独立核验其内容、安全性与许可。",
+      "copy_policy": "link-only"
+    }
+  ]
+}

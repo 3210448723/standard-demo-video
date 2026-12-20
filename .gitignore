@@ -1,0 +1,31 @@
+# 本地配置与凭据
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*credentials*
+
+# Python 与工具缓存
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 项目运行态与交付物
+.demo-video/
+runs/
+releases/
+交付/
+*.log
+*.zip
+*.mp4
+*.mkv
+*.mov
+*.wav
+
+# 本地二进制与临时工具（FFmpeg 由 imageio-ffmpeg 安装）
+*.exe
+assets/tools/

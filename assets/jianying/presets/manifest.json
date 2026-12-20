@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "format": "JianyingPro Text_V2 version 6 (validated on 11.9.3.14945)",
+  "font": "Noto Sans CJK SC",
+  "presets": [
+    {
+      "key": "T1",
+      "name": "T1_主字幕",
+      "file": "T1_主字幕.textpreset",
+      "cover": "T1_主字幕_cover.jpg",
+      "font": "Noto Sans CJK SC"
+    },
+    {
+      "key": "T2",
+      "name": "T2_章节标题",
+      "file": "T2_章节标题.textpreset",
+      "cover": "T2_章节标题_cover.jpg",
+      "font": "Noto Sans CJK SC"
+    },
+    {
+      "key": "T3",
+      "name": "T3_审校备注",
+      "file": "T3_审校备注.textpreset",
+      "cover": "T3_审校备注_cover.jpg",
+      "font": "Noto Sans CJK SC"
+    }
+  ]
+}

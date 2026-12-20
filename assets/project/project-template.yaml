@@ -1,0 +1,73 @@
+schema: 1
+title: "请填写演示标题"
+delivery_name: "演示视频"
+# 可选：目标总时长（秒）。母版可写 null；填写后自动验收要求实际时长在目标 ±10% 内。
+target_duration_seconds: null
+
+environment:
+  # browser：后台 Chrome 录制；obs：OBS 人工采集；manual：导入已录制视频；auto：由 Skill 判断
+  capture_route: browser
+  app_url: ""
+  # 入口页在未登录时会跳转登录页/返回 401/403 时设为 true；预检仍检查网络与证书，
+  # app_ready_text、forbidden_text、主题一致性会在真实登录后的录制 take 中强制核对。
+  auth_expected: false
+  # 可选但强烈建议填写：被测系统的发布/提交标识；变化会使旧 take 指纹失效。
+  app_version: null
+  # light / dark / native / mixed。按实际页面填写；产品原生深色界面直接选 dark/native，不要强行改成浅色。
+  theme: native
+  reference_image: null
+  # 可选：登录/主体页面必须出现的固定文字。录制时会在实际可见文本中再次核对。
+  app_ready_text: null
+  # 可选：录制画面中禁止出现的文字（例如自动化控制条、恢复页面提示等）。
+  forbidden_text: []
+  notes: ""
+
+voice:
+  provider: windows
+  # null 表示自动选择首选中文 Windows 音色；填写后必须与目标机器实际安装名称一致。
+  voice_name: null
+  rate: 0
+  volume: 100
+  # windows：Windows TTS 直接形成终版；jianying：先生成可替换 A1，再等待用户在剪映替换。
+  final_voice: windows
+
+approval:
+  # 完成执行清单审阅后改为 approved，并填写审阅人，才能 freeze。
+  status: draft
+  approved_by: null
+  notes: ""
+
+# 必填：至少一项。把大纲的每个要求映射到 topic、keyword 和关联 segment；
+# keyword 必须原样出现在所关联台词中。容易漏讲的子项单独列行。
+coverage: []
+
+chapters:
+  - id: "3.1"
+    title: "标准任务分派"
+    segments:
+      - id: "S301-001"
+        narration: "请在这里写一句适合屏幕阅读和朗读的讲解词。"
+        # fixture.render 用于 Skill 自检；真实网页通常填写 browser.steps，由 Skill 解析操作意图后补充 params.steps。
+        adapter: "browser.steps"
+        params:
+          steps: []
+          # 可选会话隔离：缺省为 isolated（不落盘）；persist 保存登录态；reuse 必须已有状态。
+          # session:
+          #   name: standard_case
+          #   mode: isolated
+        # 必须原样出现在 narration 中的业务术语。
+        must_say:
+          - "讲解词"
+        # 必填：必须在该段实际录制画面中可见的文字/人工核对事实。浏览器路线只认可截图视口内可见文字。
+        must_show: []
+        # 坐标为 1920×1080 中的 [x, y, width, height]。
+        annotations: []
+        # 明确的全屏再取景：center [x,y]、scale 1.1-2.5、start_seconds、duration_seconds。
+        # reframes 与 annotations 时间不得重叠，且同一段内不得同时设置 cursor。
+        reframes: []
+        cursor: null
+        # 可选短审校提示，只进入剪映 T3，不进入程序化成片或正式导出；最多 80 字符。
+        review_note: null
+        allow_variation: []
+        hold_seconds: 0
+        optional: false

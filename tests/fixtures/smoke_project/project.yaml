@@ -1,0 +1,122 @@
+schema: 1
+title: "任务分派演示 Skill 烟雾测试"
+delivery_name: "任务分派演示烟雾测试"
+
+environment:
+  capture_route: browser
+  app_url: ""
+  theme: dark
+  reference_image: "reference.jpg"
+  notes: "使用 Skill 内置脱敏页面验证全链路"
+
+voice:
+  provider: windows
+  voice_name: null
+  rate: 0
+  volume: 100
+  final_voice: windows
+
+approval:
+  status: approved
+  approved_by: "Automated Test Fixture"
+  notes: "仅用于端到端烟雾测试"
+
+coverage:
+  - topic: "标准任务分派"
+    keyword: "对象匹配"
+    segments: ["S301-001"]
+  - topic: "执行计划明细"
+    keyword: "执行计划明细"
+    segments: ["S301-001"]
+  - topic: "资源库存与预计补给"
+    keyword: "资源库存与预计补给"
+    segments: ["S301-002"]
+  - topic: "变更任务分派"
+    keyword: "标记异常"
+    segments: ["S302-001"]
+  - topic: "补充说明可选"
+    keyword: "补充说明是可选字段"
+    segments: ["S302-002"]
+
+chapters:
+  - id: "3.1"
+    title: "标准任务分派"
+    segments:
+      - id: "S301-001"
+        narration: "标准流程下，系统完成对象匹配并生成任务计划，执行计划明细清晰列出各区域和执行单元任务。"
+        adapter: "fixture.render"
+        params:
+          view: "normal"
+          seconds: 2.5
+        must_say: ["对象匹配", "执行计划明细"]
+        must_show: ["分派完成", "执行计划明细"]
+        annotations:
+          - target: "执行计划明细"
+            rect: [370, 440, 1040, 430]
+            start_seconds: 0.5
+            duration_seconds: 1.8
+        cursor: [690, 465]
+        allow_variation: []
+        hold_seconds: 0.2
+        optional: false
+      - id: "S301-002"
+        narration: "资源库存与预计补给同样纳入校验，计划总量达到两千五百二十个单位。"
+        adapter: "fixture.render"
+        params:
+          view: "normal"
+          seconds: 2.0
+        must_say: ["资源库存与预计补给"]
+        must_show: ["资源库存与预计补给", "2,520.0 单位"]
+        annotations:
+          - target: "计划总量"
+            rect: [360, 190, 440, 180]
+            start_seconds: 0.4
+            duration_seconds: 1.4
+        reframes:
+          - center: [1240, 360]
+            scale: 1.45
+            start_seconds: 2.2
+            duration_seconds: 1.2
+        cursor: null
+        allow_variation: []
+        hold_seconds: 0
+        optional: false
+  - id: "3.2"
+    title: "变更任务分派"
+    segments:
+      - id: "S302-001"
+        narration: "变更流程下，将目标对象标记异常并保留启用，系统重新平衡计划并生成新任务结果。"
+        adapter: "fixture.render"
+        params:
+          view: "anomaly"
+          seconds: 2.5
+        must_say: ["标记异常", "保留启用"]
+        must_show: ["变更任务计划", "2,297.4 单位"]
+        annotations:
+          - target: "计划总量"
+            rect: [360, 190, 440, 180]
+            start_seconds: 0.5
+            duration_seconds: 1.8
+        cursor: [540, 245]
+        allow_variation: []
+        hold_seconds: 0.2
+        optional: false
+      - id: "S302-002"
+        narration: "补充说明是可选字段，用于解释参数覆盖；不填写补充说明不影响本次任务确认。"
+        adapter: "fixture.render"
+        params:
+          view: "summary"
+          seconds: 2.0
+        must_say: ["补充说明是可选字段"]
+        must_show: ["补充说明", "可选项"]
+        annotations:
+          - target: "补充说明"
+            rect: [1180, 190, 650, 180]
+            start_seconds: 0.4
+            duration_seconds: 1.3
+        reframes: []
+        cursor: null
+        review_note: "核对可选项说明；本行仅保留在 T3，不进入成片。"
+        allow_variation: []
+        hold_seconds: 0
+        optional: false

@@ -1,0 +1,7 @@
+interface:
+  display_name: "标准演示视频制作"
+  short_description: "按项目书自动录制、配音、合成并交付可编辑剪映草稿"
+  brand_color: "#2563EB"
+  default_prompt: "Use $standard-demo-video to turn my filled project brief into a recorded, edited, and verified demo video with an editable JianyingPro draft."
+policy:
+  allow_implicit_invocation: true
