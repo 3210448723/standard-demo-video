@@ -29,24 +29,33 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import dv as dv_cli  # noqa: E402
-from dvlib import capture, config as config_mod, contract as contract_mod, draft, environment, media, narrator, obs_setup, project as project_mod, render  # noqa: E402
+from dvlib import capture, common, config as config_mod, contract as contract_mod, draft, environment, master_style, media, narrator, obs_setup, presets as presets_mod, project as project_mod, render, tls_pin  # noqa: E402
 from dvlib.common import (  # noqa: E402
     DVError,
     EnvironmentDriftError,
     GateError,
     ProductBugError,
     ScenarioMismatchError,
+    export_background_offset,
+    load_master_style,
     load_project,
     load_state,
     load_tokens,
     project_lock,
     save_state,
     sha256_file,
+    style_hash,
     write_json,
 )
 from dvlib.obs_setup import enumerate_monitors, render_obs_files  # noqa: E402
-from dvlib.presets import build_asset_presets  # noqa: E402
-from dvlib.verify import _quality_advisory, _sample_frames, approve_final, confirm_native_voice  # noqa: E402
+from dvlib.presets import build_asset_presets, install_presets  # noqa: E402
+from dvlib.verify import (  # noqa: E402
+    _quality_advisory,
+    _sample_frames,
+    _voice_confirmation_valid,
+    approve_final,
+    confirm_native_voice,
+)
 
 
 FIXTURE = SKILL_ROOT / "tests" / "fixtures" / "smoke_project"
@@ -59,12 +68,13 @@ def write_tone_wav(
     sample_rate: int = 48000,
     channels: int = 2,
     silent: bool = False,
+    frequency: float = 440.0,
 ) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     frames = int(seconds * sample_rate)
     payload = bytearray()
     for index in range(frames):
-        sample = 0 if silent else int(9000 * math.sin(2 * math.pi * 440 * index / sample_rate))
+        sample = 0 if silent else int(9000 * math.sin(2 * math.pi * frequency * index / sample_rate))
         packed = struct.pack("<h", sample)
         payload.extend(packed * channels)
     with wave.open(str(path), "wb") as handle:
@@ -101,6 +111,58 @@ class ValidationAndFreezeTests(TempProjectMixin, unittest.TestCase):
         text_path.write_text(text_path.read_text(encoding="utf-8").replace("任务分派演示 Skill 烟雾测试", "修改后标题"), encoding="utf-8")
         with self.assertRaisesRegex(GateError, "冻结后发生了变化"):
             project_mod.get_release(p)
+
+    def test_explicit_three_level_titles_validate_and_default_stays_level2(self):
+        p = self.make_project()
+        data = load_project(p)
+        default_titles = project_mod.resolve_titles(data)
+        self.assertEqual(len(default_titles), 1)
+        self.assertEqual(default_titles[0]["level"], 2)
+        self.assertEqual(default_titles[0]["segment_id"], "S301-001")
+        self.assertEqual(default_titles[0]["text"], "3.1  标准任务分派")
+
+        data["titles"] = [
+            {"level": 1, "text": "智能调度演示系统", "segment_id": "S301-001"},
+            {"level": 2, "text": "3.1  标准任务分派", "segment_id": "S301-002"},
+            {"level": 3, "text": "采场分配明细", "segment_id": "S302-001"},
+        ]
+        self.assertEqual(project_mod.validate_project(data), [])
+        resolved = project_mod.resolve_titles(data)
+        self.assertEqual([item["level"] for item in resolved], [1, 2, 3])
+        self.assertEqual(
+            [item["role"] for item in resolved],
+            ["heading_1", "chapter", "heading_3"],
+        )
+
+        bad_level = copy.deepcopy(data)
+        bad_level["titles"][0]["level"] = 4
+        self.assertTrue(
+            any("level 必须是 1、2 或 3" in e for e in project_mod.validate_project(bad_level))
+        )
+
+        bad_h2_format = copy.deepcopy(data)
+        bad_h2_format["titles"][1]["text"] = "标准任务分派"
+        self.assertTrue(
+            any("二级标题必须采用" in e for e in project_mod.validate_project(bad_h2_format))
+        )
+
+        unknown_segment = copy.deepcopy(data)
+        unknown_segment["titles"][2]["segment_id"] = "S999-001"
+        self.assertTrue(
+            any("不存在的 segment" in e for e in project_mod.validate_project(unknown_segment))
+        )
+
+        overlapping_title = copy.deepcopy(data)
+        overlapping_title["titles"][1]["segment_id"] = "S301-001"
+        self.assertTrue(
+            any("同一段起点最多承载一个标题" in e for e in project_mod.validate_project(overlapping_title))
+        )
+
+        empty_titles = copy.deepcopy(data)
+        empty_titles["titles"] = []
+        self.assertTrue(
+            any("titles 必须是非空列表" in e for e in project_mod.validate_project(empty_titles))
+        )
 
     def test_draft_cannot_freeze(self):
         p = self.make_project()
@@ -148,7 +210,7 @@ class ValidationAndFreezeTests(TempProjectMixin, unittest.TestCase):
     def test_reframe_and_cursor_conflicts_are_rejected(self):
         p = self.make_project()
         data = load_project(p)
-        segment = data["chapters"][0]["segments"][1]
+        self.assertEqual(project_mod.validate_project(data), [])
 
         bad_scale = copy.deepcopy(data)
         bad_scale["chapters"][0]["segments"][1]["reframes"][0]["scale"] = 1.01
@@ -156,15 +218,62 @@ class ValidationAndFreezeTests(TempProjectMixin, unittest.TestCase):
             any("scale 必须在" in e for e in project_mod.validate_project(bad_scale))
         )
 
-        overlap_reframe = copy.deepcopy(data)
-        overlap_reframe["chapters"][0]["segments"][1]["reframes"].append({
-            "center": [900, 500],
-            "scale": 1.4,
-            "start_seconds": 2.8,
+        too_large = copy.deepcopy(data)
+        too_large["chapters"][0]["segments"][1]["reframes"][0]["scale"] = 1.26
+        self.assertTrue(
+            any("scale 必须在 1.1 到 1.25" in e for e in project_mod.validate_project(too_large))
+        )
+
+        too_long = copy.deepcopy(data)
+        too_long["chapters"][0]["segments"][1]["reframes"][0]["duration_seconds"] = 4.1
+        self.assertTrue(
+            any("不得超过 4.0 秒" in e for e in project_mod.validate_project(too_long))
+        )
+
+        over_limit = copy.deepcopy(data)
+        over_limit["chapters"][0]["segments"][1]["reframes"].append({
+            "center": [1240, 360],
+            "scale": 1.2,
+            "start_seconds": 4.0,
             "duration_seconds": 1.0,
         })
         self.assertTrue(
-            any("再取景 1 与再取景 2 时间重叠" in e for e in project_mod.validate_project(overlap_reframe))
+            any("再取景超过每段上限 1" in e for e in project_mod.validate_project(over_limit))
+        )
+
+        missing_type = copy.deepcopy(data)
+        missing_type["chapters"][0]["segments"][1].pop("reframe_target_type")
+        self.assertTrue(
+            any("必须填写 reframe_target_type" in e for e in project_mod.validate_project(missing_type))
+        )
+
+        forbidden_type = copy.deepcopy(data)
+        forbidden_type["chapters"][0]["segments"][1]["reframe_target_type"] = "input"
+        self.assertTrue(
+            any("允许值为" in e for e in project_mod.validate_project(forbidden_type))
+        )
+
+        missing_context = copy.deepcopy(data)
+        missing_context["chapters"][0]["segments"][1].pop("reframe_context_rect")
+        self.assertTrue(
+            any("reframe_context_rect 必须是" in e for e in project_mod.validate_project(missing_context))
+        )
+
+        clipped_context = copy.deepcopy(data)
+        clipped_context["chapters"][0]["segments"][1]["reframe_context_rect"] = [10, 10, 100, 100]
+        self.assertTrue(
+            any("会把必要上下文裁出画面" in e for e in project_mod.validate_project(clipped_context))
+        )
+
+        disabled = copy.deepcopy(data)
+        disabled["reframe_enabled"] = False
+        self.assertTrue(
+            any("未显式设置 reframe_enabled" in e for e in project_mod.validate_project(disabled))
+        )
+        missing_flag = copy.deepcopy(data)
+        missing_flag.pop("reframe_enabled")
+        self.assertTrue(
+            any("未显式设置 reframe_enabled" in e for e in project_mod.validate_project(missing_flag))
         )
 
         overlap_annotation = copy.deepcopy(data)
@@ -179,7 +288,44 @@ class ValidationAndFreezeTests(TempProjectMixin, unittest.TestCase):
         self.assertTrue(
             any("cursor 与 reframes 不能同时设置" in e for e in project_mod.validate_project(cursor_conflict))
         )
-        segment["reframes"][0]["scale"] = 1.45
+
+        too_many_segments = copy.deepcopy(data)
+        second_segment = too_many_segments["chapters"][1]["segments"][0]
+        second_segment["reframes"] = [{
+            "center": [1240, 360],
+            "scale": 1.2,
+            "start_seconds": 2.5,
+            "duration_seconds": 1.0,
+        }]
+        second_segment["reframe_target_type"] = "report_metric"
+        second_segment["reframe_context_rect"] = [900, 200, 500, 200]
+        self.assertTrue(
+            any(
+                "超过项目比例上限 25%" in e
+                for e in project_mod.validate_project(too_many_segments)
+            )
+        )
+
+        batch_timeline = copy.deepcopy(data)
+        batch_segment = batch_timeline["chapters"][0]["segments"][1]
+        batch_segment["narration"] = "甲。"
+        batch_segment["reframes"] = [{
+            "center": [1240, 360],
+            "scale": 1.2,
+            "start_seconds": 0.3,
+            "duration_seconds": 4.0,
+        }]
+        voice_segments = [
+            {
+                "id": segment["id"],
+                "duration": 0.4,
+                "wav": str(p / f"{segment['id']}.wav"),
+            }
+            for chapter in batch_timeline["chapters"]
+            for segment in chapter["segments"]
+        ]
+        with self.assertRaisesRegex(GateError, "批量全屏再取景"):
+            narrator.build_timeline(batch_timeline, {"segments": voice_segments}, "r001")
 
     def test_browser_steps_are_validated_before_freeze(self):
         p = self.make_project()
@@ -503,6 +649,7 @@ class MediaTests(unittest.TestCase):
                     "start_seconds": 0.0,
                     "duration_seconds": 12.0,
                     "chapter_first": True,
+                    "opening_title": True,
                     "must_show": ["A", "B", "C"],
                     "annotations": [
                         {
@@ -601,7 +748,53 @@ class NarratorTests(TempProjectMixin, unittest.TestCase):
         self.assertGreaterEqual(first["duration_seconds"], 15.2)
         self.assertEqual(first["duration_frames"], 456)
         self.assertEqual(first["title_frames"], 75)
+        self.assertTrue(first["opening_title"])
         self.assertNotIn("title_frames", timeline["segments"][1])
+        self.assertFalse(timeline["segments"][1]["opening_title"])
+        self.assertTrue(timeline["segments"][2]["chapter_first"])
+        self.assertFalse(timeline["segments"][2]["opening_title"])
+        self.assertNotIn("title_frames", timeline["segments"][2])
+
+    def test_explicit_titles_schedule_on_segments_without_t2_overlap(self):
+        p = self.make_project()
+        data = load_project(p)
+        data.pop("_root", None)
+        data["titles"] = [
+            {"level": 1, "text": "智能调度演示系统", "segment_id": "S301-001"},
+            {"level": 2, "text": "3.1  标准任务分派", "segment_id": "S301-002"},
+            {"level": 3, "text": "采场分配明细", "segment_id": "S302-001"},
+        ]
+        self.write_project(p, data)
+        project = load_project(p)
+        voice_segments = [
+            {
+                "id": segment["id"],
+                "duration": 0.4,
+                "wav": str(p / f"{segment['id']}.wav"),
+            }
+            for chapter in project["chapters"]
+            for segment in chapter["segments"]
+        ]
+        timeline = narrator.build_timeline(project, {"segments": voice_segments}, "r001")
+        segments = timeline["segments"]
+        self.assertEqual([s["id"] for s in segments], ["S301-001", "S301-002", "S302-001", "S302-002"])
+        self.assertEqual([len(s["titles"]) for s in segments], [1, 1, 1, 0])
+        self.assertEqual([s["titles"][0]["level"] for s in segments[:3]], [1, 2, 3])
+        intervals = []
+        for segment in segments[:3]:
+            self.assertEqual(segment["titles"][0]["start_frame"], 0)
+            self.assertEqual(segment["titles"][0]["duration_seconds"], 2.5)
+            self.assertGreaterEqual(segment["duration_seconds"], 2.5)
+            intervals.append(
+                (
+                    segment["start_seconds"],
+                    segment["start_seconds"] + segment["titles"][0]["duration_seconds"],
+                )
+            )
+        for previous, current in zip(intervals, intervals[1:]):
+            self.assertGreaterEqual(current[0] + 1e-9, previous[1])
+        self.assertFalse(segments[3]["has_title"])
+        self.assertEqual(segments[3]["titles"], [])
 
     def test_import_voice_requires_freeze_rejects_silence_and_detects_tamper(self):
         p = self.make_project()
@@ -621,10 +814,11 @@ class NarratorTests(TempProjectMixin, unittest.TestCase):
             (p / ".demo-video" / "voice_overrides.json").read_text(encoding="utf-8")
         )
         self.assertEqual(
-            overrides["S301-001"]["normalized_sha256"], sha256_file(imported_path)
+            overrides["segments"]["S301-001"]["normalized_sha256"],
+            sha256_file(imported_path),
         )
         self.assertEqual(
-            overrides["S301-001"]["text_sha256"],
+            overrides["segments"]["S301-001"]["text_sha256"],
             hashlib.sha256(
                 load_project(p)["chapters"][0]["segments"][0]["narration"].encode("utf-8")
             ).hexdigest(),
@@ -672,6 +866,334 @@ class NarratorTests(TempProjectMixin, unittest.TestCase):
             first.write_bytes(first.read_bytes() + b"\x00")
             with self.assertRaisesRegex(GateError, "缓存 TTS 配音文件被改动"):
                 narrator.generate_voice(p)
+
+
+    def test_actual_audio_timing_ignores_reading_floor(self):
+        tokens = load_tokens()
+        duration = narrator.segment_duration_seconds(
+            "这是一个测试讲解词",
+            audio_duration=0.3,
+            units=10.0,
+            hold_seconds=0.0,
+            tokens=tokens,
+            timing_source="actual_audio",
+            lead_seconds=0.15,
+            tail_seconds=0.15,
+        )
+        # actual_audio: max(0.3 + 0.15 + 0.15, 0.0) + 0.0 = 0.6
+        self.assertAlmostEqual(duration, 0.6, places=6)
+        # reading_floor formula would be: max(10/4.0+0.6, 0.6) + 0 = 3.1
+        reading_duration = narrator.segment_duration_seconds(
+            "这是一个测试讲解词",
+            audio_duration=0.3,
+            units=10.0,
+            hold_seconds=0.0,
+            tokens=tokens,
+            timing_source="reading_floor",
+        )
+        self.assertAlmostEqual(reading_duration, 3.1, places=6)
+        self.assertLess(duration, reading_duration)
+
+    def test_actual_audio_timing_respects_visual_floor(self):
+        tokens = load_tokens()
+        duration = narrator.segment_duration_seconds(
+            "短句",
+            audio_duration=0.2,
+            units=2.0,
+            hold_seconds=0.0,
+            tokens=tokens,
+            visual_duration_seconds=5.0,
+            timing_source="actual_audio",
+            lead_seconds=0.15,
+            tail_seconds=0.15,
+        )
+        self.assertAlmostEqual(duration, 5.0, places=6)
+
+    def test_prepare_jianying_voice_writes_mapping_without_apply(self):
+        p = self.make_project()
+        project_mod.freeze_project(p, "Unit Test")
+
+        # Create a fake textReading directory with clips named in generation order.
+        draft_dir = p / "fake_draft"
+        text_reading = draft_dir / "textReading"
+        text_reading.mkdir(parents=True)
+        project = load_project(p)
+        for i, segment in enumerate(
+            [s for c in project["chapters"] for s in c["segments"]]
+        ):
+            write_tone_wav(
+                text_reading / f"{i + 1:02d}_{segment['id']}.wav",
+                seconds=0.5 + i * 0.1,
+                sample_rate=16000,
+                channels=1,
+                frequency=300.0 + i * 100.0,
+            )
+
+        from dvlib import voice_matcher
+        result = voice_matcher.prepare_jianying_voice(
+            p,
+            draft_dir=str(draft_dir),
+            voice_name="新闻女声",
+        )
+        self.assertEqual(result["status"], "draft")
+        self.assertEqual(result["segment_count"], 4)
+        mapping_path = p / ".demo-video" / "voice_mapping.json"
+        self.assertTrue(mapping_path.is_file())
+        mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
+        self.assertEqual(mapping["voice_name"], "新闻女声")
+        self.assertEqual(len(mapping["segments"]), 4)
+        seg_ids = [row["segment_id"] for row in mapping["segments"]]
+        self.assertEqual(seg_ids, sorted(seg_ids))
+
+    def test_prepare_jianying_voice_apply_rejects_missing_source(self):
+        p = self.make_project()
+        project_mod.freeze_project(p, "Unit Test")
+        draft_dir = p / "fake_draft"
+        text_reading = draft_dir / "textReading"
+        text_reading.mkdir(parents=True)
+        project = load_project(p)
+        for i, segment in enumerate(
+            [s for c in project["chapters"] for s in c["segments"]]
+        ):
+            write_tone_wav(
+                text_reading / f"{i + 1:02d}_{segment['id']}.wav",
+                seconds=0.5,
+                sample_rate=16000,
+                channels=1,
+                frequency=300.0 + i * 100.0,
+            )
+
+        from dvlib import voice_matcher
+        voice_matcher.prepare_jianying_voice(p, draft_dir=str(draft_dir))
+        # Delete the source WAVs and verify apply fails because no candidates can be collected.
+        for wav in text_reading.glob("*.wav"):
+            wav.unlink()
+        with self.assertRaisesRegex(GateError, "没有 WAV 文件"):
+            voice_matcher.prepare_jianying_voice(
+                p,
+                draft_dir=str(draft_dir),
+                apply=True,
+                approved_by="Test Reviewer",
+            )
+
+    def test_prepare_jianying_voice_apply_requires_approved_by(self):
+        p = self.make_project()
+        project_mod.freeze_project(p, "Unit Test")
+        draft_dir = p / "fake_draft"
+        text_reading = draft_dir / "textReading"
+        text_reading.mkdir(parents=True)
+        project = load_project(p)
+        for i, segment in enumerate(
+            [s for c in project["chapters"] for s in c["segments"]]
+        ):
+            write_tone_wav(
+                text_reading / f"{i + 1:02d}_{segment['id']}.wav",
+                seconds=0.5,
+                sample_rate=16000,
+                channels=1,
+                frequency=300.0 + i * 100.0,
+            )
+
+        from dvlib import voice_matcher
+        voice_matcher.prepare_jianying_voice(p, draft_dir=str(draft_dir))
+        with self.assertRaisesRegex(GateError, "approved-by"):
+            voice_matcher.prepare_jianying_voice(
+                p,
+                draft_dir=str(draft_dir),
+                apply=True,
+                approved_by="",
+            )
+
+    def _make_reference_durations(self, p: Path, project: dict) -> dict[str, float]:
+        """Create a reference_voice manifest with distinct per-segment durations."""
+        matcher_dir = p / ".demo-video" / "jianying_voice" / "reference_voice"
+        matcher_dir.mkdir(parents=True, exist_ok=True)
+        durations: dict[str, float] = {}
+        for i, segment in enumerate(
+            [s for c in project["chapters"] for s in c["segments"]]
+        ):
+            dur = 4.0 + i * 0.5
+            durations[segment["id"]] = dur
+        write_json(
+            matcher_dir / "manifest.json",
+            {"schema": 1, "segments": [{"id": sid, "duration": d} for sid, d in durations.items()]},
+        )
+        return durations
+
+    def test_prepare_jianying_voice_binds_by_duration_sort(self):
+        p = self.make_project()
+        project_mod.freeze_project(p, "Unit Test")
+        draft_dir = p / "fake_draft"
+        text_reading = draft_dir / "textReading"
+        text_reading.mkdir(parents=True)
+        project = load_project(p)
+        flat = [s for c in project["chapters"] for s in c["segments"]]
+        # Clip durations follow the same ascending order as reference durations.
+        for i, _segment in enumerate(flat):
+            write_tone_wav(
+                text_reading / f"clip_{i}.wav",
+                seconds=3.2 + i * 0.4,
+                sample_rate=16000,
+                channels=1,
+                frequency=300.0 + i * 100.0,
+            )
+        self._make_reference_durations(p, project)
+        from dvlib import voice_matcher
+        result = voice_matcher.prepare_jianying_voice(
+            p,
+            draft_dir=str(draft_dir),
+            binding="duration",
+        )
+        self.assertEqual(result["status"], "draft")
+        self.assertEqual(result["segment_count"], 4)
+        mapping = json.loads(
+            (p / ".demo-video" / "voice_mapping.json").read_text(encoding="utf-8")
+        )
+        for row in mapping["segments"]:
+            self.assertEqual(row["binding"], "duration_sort")
+            self.assertIn("reference_duration", row)
+            self.assertIn("ratio", row)
+            # k-th shortest candidate maps to k-th shortest reference segment.
+        self.assertEqual(
+            mapping["segments"][0]["segment_id"], flat[0]["id"]
+        )
+
+    def test_prepare_jianying_voice_duration_sort_ratio_gate_blocks(self):
+        p = self.make_project()
+        project_mod.freeze_project(p, "Unit Test")
+        draft_dir = p / "fake_draft"
+        text_reading = draft_dir / "textReading"
+        text_reading.mkdir(parents=True)
+        project = load_project(p)
+        flat = [s for c in project["chapters"] for s in c["segments"]]
+        # First clip is far too short relative to the first reference duration.
+        write_tone_wav(
+            text_reading / "clip_0.wav",
+            seconds=0.3,
+            sample_rate=16000,
+            channels=1,
+            frequency=300.0,
+        )
+        for i, _segment in enumerate(flat[1:], start=1):
+            write_tone_wav(
+                text_reading / f"clip_{i}.wav",
+                seconds=3.2 + i * 0.4,
+                sample_rate=16000,
+                channels=1,
+                frequency=300.0 + i * 100.0,
+            )
+        self._make_reference_durations(p, project)
+        from dvlib import voice_matcher
+        with self.assertRaisesRegex(GateError, "时长比"):
+            voice_matcher.prepare_jianying_voice(
+                p,
+                draft_dir=str(draft_dir),
+                binding="duration",
+            )
+
+    def test_prepare_jianying_voice_prefers_order_over_duration_sort(self):
+        p = self.make_project()
+        project_mod.freeze_project(p, "Unit Test")
+        draft_dir = p / "fake_draft"
+        text_reading = draft_dir / "textReading"
+        text_reading.mkdir(parents=True)
+        project = load_project(p)
+        flat = [s for c in project["chapters"] for s in c["segments"]]
+        # Clips carry ordered filenames; durations are scrambled.
+        for i, _segment in enumerate(flat):
+            write_tone_wav(
+                text_reading / f"{i + 1:02d}_{flat[i]['id']}.wav",
+                seconds=3.2 + i * 0.4,
+                sample_rate=16000,
+                channels=1,
+                frequency=300.0 + i * 100.0,
+            )
+        self._make_reference_durations(p, project)
+        from dvlib import voice_matcher
+        result = voice_matcher.prepare_jianying_voice(
+            p,
+            draft_dir=str(draft_dir),
+        )
+        mapping = json.loads(
+            (p / ".demo-video" / "voice_mapping.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(result["binding"], "auto")
+        self.assertEqual(mapping["segments"][0]["binding"], "order")
+
+    def test_prepare_jianying_voice_duration_sort_tie_break_resolves(self):
+        from dvlib import voice_matcher
+        p = self.make_project()
+        project_mod.freeze_project(p, "Unit Test")
+        project = load_project(p)
+        flat = [s for c in project["chapters"] for s in c["segments"]]
+        candidates = [
+            {
+                "normalized_path": f"candidate_{i}.wav",
+                "duration": duration,
+                "source_path": f"clip_{i}.wav",
+                "source_sha256": f"src{i}",
+                "normalized_sha256": f"norm{i}",
+            }
+            for i, duration in enumerate([3.2, 3.6, 4.0, 4.0])
+        ]
+        reference = {flat[i]["id"]: d for i, d in enumerate([4.0, 4.5, 5.0, 5.5])}
+        mapping = voice_matcher.match_candidates_to_segments_by_duration(
+            candidates,
+            project,
+            reference,
+            ratio_min=0.6,
+            ratio_max=0.95,
+            tie_break={
+                flat[2]["id"]: "candidate_2.wav",
+                flat[3]["id"]: "candidate_3.wav",
+            },
+        )
+        by_id = {row["segment_id"]: row for row in mapping}
+        self.assertEqual(by_id[flat[2]["id"]]["candidate_path"], "candidate_2.wav")
+        self.assertEqual(by_id[flat[3]["id"]]["candidate_path"], "candidate_3.wav")
+        # Non-tied segments still bind by duration order.
+        self.assertEqual(by_id[flat[0]["id"]]["candidate_path"], "candidate_0.wav")
+        self.assertEqual(by_id[flat[1]["id"]]["candidate_path"], "candidate_1.wav")
+        # Ties without an explicit tie-break must be rejected.
+        with self.assertRaisesRegex(GateError, "tie-break"):
+            voice_matcher.match_candidates_to_segments_by_duration(
+                candidates,
+                project,
+                reference,
+                ratio_min=0.6,
+                ratio_max=0.95,
+            )
+
+    def test_prepare_jianying_voice_binds_by_explicit_order(self):
+        p = self.make_project()
+        project_mod.freeze_project(p, "Unit Test")
+        draft_dir = p / "fake_draft"
+        text_reading = draft_dir / "textReading"
+        text_reading.mkdir(parents=True)
+        project = load_project(p)
+        flat = [s for c in project["chapters"] for s in c["segments"]]
+        for i, _segment in enumerate(flat):
+            write_tone_wav(
+                text_reading / f"clip_{i}.wav",
+                seconds=0.5 + i * 0.1,
+                sample_rate=16000,
+                channels=1,
+                frequency=300.0 + i * 100.0,
+            )
+        from dvlib import voice_matcher
+        order = [segment["id"] for segment in flat]
+        result = voice_matcher.prepare_jianying_voice(
+            p,
+            draft_dir=str(draft_dir),
+            order=order,
+        )
+        self.assertEqual(result["segment_count"], 4)
+        mapping = json.loads(
+            (p / ".demo-video" / "voice_mapping.json").read_text(encoding="utf-8")
+        )
+        # First clip binds to the first segment in generation order.
+        self.assertEqual(mapping["segments"][0]["segment_id"], order[0])
+        self.assertEqual(mapping["segments"][0]["binding"], "order")
 
 
 class FingerprintTests(TempProjectMixin, unittest.TestCase):
@@ -1020,10 +1542,45 @@ class RetryAndGateTests(TempProjectMixin, unittest.TestCase):
         state["draft_dir"] = str(draft_dir)
         save_state(p, state)
         confirmation = confirm_native_voice(p, "Video Owner")
-        self.assertIn("手动", confirmation["text"])
+        self.assertIn("手动对齐", confirmation["text"])
+        self.assertIs(confirmation["alignment_confirmed"], True)
         self.assertEqual(load_state(p)["status"], "native_voice_confirmed")
         with self.assertRaisesRegex(GateError, "必须先对当前版本运行 verify"):
             approve_final(p, "Video Owner")
+
+    def test_voice_confirmation_requires_alignment_confirmed_flag(self):
+        p = self.make_project()
+        path = p / "project.yaml"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("final_voice: windows", "final_voice: jianying"),
+            encoding="utf-8",
+        )
+        project_mod.freeze_project(p, "Unit Test")
+        state = load_state(p)
+        render_dir = p / "releases" / "r001" / "renders" / "v01"
+        draft_dir = p / "fake_draft"
+        render_dir.mkdir(parents=True)
+        draft_dir.mkdir()
+        draft_manifest = draft_dir / "demo_video_draft_manifest.json"
+        write_json(draft_manifest, {"release_id": "r001", "render_dir": str(render_dir)})
+        state["render_dir"] = str(render_dir)
+        state["draft_dir"] = str(draft_dir)
+
+        def old_confirmation():
+            return {
+                "release_id": "r001",
+                "render_dir": str(render_dir),
+                "draft_dir": str(draft_dir),
+                "draft_manifest_sha256": sha256_file(draft_manifest),
+            }
+
+        state["voice_confirmation"] = old_confirmation()
+        save_state(p, state)
+        self.assertFalse(_voice_confirmation_valid(state, "r001", render_dir, draft_dir, draft_manifest))
+
+        state["voice_confirmation"] = {**old_confirmation(), "alignment_confirmed": True}
+        save_state(p, state)
+        self.assertTrue(_voice_confirmation_valid(state, "r001", render_dir, draft_dir, draft_manifest))
 
 
 class AssetTests(unittest.TestCase):
@@ -1082,11 +1639,39 @@ class AssetTests(unittest.TestCase):
         self.assertIsNotNone(path)
         self.assertTrue(Path(path).is_file())
 
-    def test_presets_define_bundled_font_and_three_roles(self):
+    def test_presets_lock_master_font_geometry_and_readonly_sources(self):
         out = Path(tempfile.mkdtemp(prefix="dv_presets_"))
+        master = load_master_style()
+        role_by_key = {
+            "T1": "subtitle",
+            "H1": "heading_1",
+            "T2": "chapter",
+            "H3": "heading_3",
+            "T3": "review",
+        }
+        local = Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
+        drafts_root = Path(
+            config_mod.get_value("DV_JIANYING_DRAFTS")
+            or (local / "JianyingPro/User Data/Projects/com.lveditor.draft")
+        ).expanduser()
+        preset_dir = local / "JianyingPro/User Data/Presets/Text_V2"
+        protected = [
+            drafts_root / "00_母版草稿" / "draft_content.json",
+            drafts_root / "00_母版草稿" / "draft_cover.jpg",
+            preset_dir / "预设文本1.textpreset",
+            preset_dir / "预设文本2.textpreset",
+            preset_dir / "预设文本3.textpreset",
+        ]
+        before = {path: sha256_file(path) for path in protected if path.is_file()}
         manifest = build_asset_presets(out)
-        self.assertEqual({p["key"] for p in manifest["presets"]}, {"T1", "T2", "T3"})
-        tokens = load_tokens()
+        self.assertEqual(
+            {p["key"] for p in manifest["presets"]},
+            {"T1", "H1", "T2", "H3", "T3"},
+        )
+        self.assertEqual(
+            manifest["heading_levels"],
+            {"1": "heading_1", "2": "chapter", "3": "heading_3"},
+        )
         for item in manifest["presets"]:
             path = out / item["file"]
             payload = json.loads(path.read_text(encoding="utf-8"))
@@ -1095,18 +1680,432 @@ class AssetTests(unittest.TestCase):
             self.assertEqual(cover.name, item["cover"])
             self.assertTrue((out / cover).is_file())
             style = payload["style"]
-            palette = tokens[{"T1": "subtitle", "T2": "chapter", "T3": "review"}[item["key"]]]
-            self.assertEqual(style["font_name"], "Noto Sans CJK SC")
+            role = master["roles"][role_by_key[item["key"]]]
+            self.assertEqual(style["font_name"], master["font"]["family"])
+            self.assertEqual(style["font_name"], "系统")
             self.assertEqual(style["font_resource_id"], "")
-            self.assertEqual(style["font_size"], palette["jianying_font_size"])
-            self.assertEqual(style["scale_x"], palette["jianying_scale"])
-            self.assertEqual(style["scale_y"], palette["jianying_scale"])
-            self.assertEqual(style["transform_y"], palette["jianying_transform_y"])
-            self.assertEqual(style["frame_width"], palette["jianying_frame_width"])
-            self.assertEqual(style["frame_height"], palette["jianying_frame_height"])
+            self.assertEqual(style["font_size"], role["font_size"])
+            self.assertEqual(style["scale_x"], role["scale_x"])
+            self.assertEqual(style["scale_y"], role["scale_y"])
+            self.assertEqual(style["transform_x"], role["transform_x"])
+            self.assertEqual(style["transform_y"], role["transform_y"])
+            self.assertEqual(style["color"], role["text_color"])
+            self.assertEqual(style["frame_color"], role["background"])
+            self.assertEqual(style["frame_alpha"], role["background_alpha"])
+            self.assertEqual(style["frame_angle"], role["background_round_radius"])
+            self.assertEqual(style["frame_width"], role["frame_width"])
+            self.assertEqual(style["frame_height"], role["frame_height"])
+            self.assertEqual(
+                style["frame_horizontal_offset"],
+                export_background_offset(role["frame_horizontal_offset_ui"]),
+            )
             self.assertEqual(
                 style["frame_vertical_offset"],
-                palette["jianying_frame_vertical_offset"],
+                export_background_offset(role["frame_vertical_offset_ui"]),
+            )
+        t1 = json.loads((out / "T1_主字幕.textpreset").read_text(encoding="utf-8"))["style"]
+        h1 = json.loads((out / "H1_一级标题.textpreset").read_text(encoding="utf-8"))["style"]
+        t2 = json.loads((out / "T2_章节标题.textpreset").read_text(encoding="utf-8"))["style"]
+        h3 = json.loads((out / "H3_三级标题.textpreset").read_text(encoding="utf-8"))["style"]
+        self.assertEqual(t1["font_size"], 6.0)
+        self.assertEqual(t1["frame_vertical_offset"], 0.0)
+        self.assertEqual(h1["font_size"], 9.0)
+        self.assertEqual(t2["font_size"], 7.0)
+        self.assertEqual(h3["font_size"], 6.0)
+        self.assertLess(t2["transform_x"], -0.5)
+        h1_anchor = master["roles"]["heading_1"]["placement"]
+        h3_anchor = master["roles"]["heading_3"]["placement"]
+        self.assertEqual(h1_anchor, {"mode": "top_center", "center_x_px": 960, "top_px": 30})
+        self.assertEqual(h3_anchor, {"mode": "left_top", "left_px": 48, "top_px": 188})
+        with self.assertRaisesRegex(GateError, "只读基准"):
+            install_presets()
+        after = {path: sha256_file(path) for path in before}
+        self.assertEqual(before, after, "生成资产与禁用安装不得修改母版或用户原生预设")
+
+    def test_master_visual_baseline_blocks_drift_and_changes_style_hash(self):
+        baseline = master_style.verify_master_visual_baseline()
+        self.assertTrue(baseline["ok"], baseline.get("errors"))
+        self.assertTrue(baseline["samples"]["subtitle"]["ok"])
+        self.assertTrue(baseline["samples"]["chapter"]["ok"])
+        master = load_master_style()
+        short_title = master_style.chapter_anchor_expected("3.1  发起调度")
+        self.assertEqual(short_title["left_px"], 22)
+        self.assertLess(
+            short_title["transform_x"],
+            master["roles"]["chapter"]["transform_x"] - 0.2,
+        )
+        short_box = master_style._text_layer("3.1  发起调度", "chapter").getbbox()
+        self.assertIsNotNone(short_box)
+        self.assertLessEqual(abs(short_box[0] - 22), 1)
+        self.assertLessEqual(abs(short_box[1] - 93), 1)
+        original_hash = style_hash()
+        drifted = copy.deepcopy(load_master_style())
+        drifted["roles"]["subtitle"]["transform_y"] = -0.6
+        with mock.patch.object(master_style, "load_master_style", return_value=drifted):
+            report = master_style.verify_master_visual_baseline()
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("偏离母版封面基准" in e for e in report["errors"]))
+        with mock.patch.object(common, "load_master_style", return_value=drifted):
+            self.assertNotEqual(style_hash(), original_hash)
+
+    def test_all_three_heading_levels_use_fixed_anchors_and_reject_drift(self):
+        work = Path(tempfile.mkdtemp(prefix="dv_heading_anchor_"))
+        cases = (
+            (1, "【一级标题示例】 智能调度演示系统", "top_center", 960, 30),
+            (2, "3.1  发起调度", "left_top", 22, 93),
+            (3, "【三级标题示例】 采场分配与溜井库存明细", "left_top", 48, 188),
+        )
+        for level, text, mode, h_value, top in cases:
+            expected = master_style.heading_anchor_expected(text, level)
+            self.assertEqual(expected["anchor_mode"], mode)
+            self.assertEqual(expected["top_px"], top)
+            if mode == "top_center":
+                self.assertEqual(expected["center_x_px"], h_value)
+                self.assertAlmostEqual(
+                    (expected["box"][0] + expected["box"][2]) / 2.0,
+                    h_value,
+                    delta=0.5,
+                )
+            else:
+                self.assertEqual(expected["left_px"], h_value)
+            target = work / f"heading_L{level}.png"
+            master_style.make_heading_png(text, level, target)
+            report = master_style.verify_heading_png_anchor(text, level, target)
+            self.assertTrue(report["ok"], report.get("errors"))
+            self.assertEqual(report["level"], level)
+            self.assertEqual(report["anchor_mode"], mode)
+            self.assertEqual(report["actual_box"][0], expected["box"][0])
+            self.assertEqual(report["actual_box"][1], expected["box"][1])
+            self.assertEqual(report["actual_box"][2], expected["box"][2])
+            self.assertEqual(report["actual_box"][3], expected["box"][3])
+
+        shifted = work / "heading_L3_shifted.png"
+        original = Image.open(work / "heading_L3.png").convert("RGBA")
+        moved = Image.new("RGBA", original.size, (0, 0, 0, 0))
+        moved.alpha_composite(original, (18, 0))
+        moved.save(shifted)
+        report = master_style.verify_heading_png_anchor(cases[2][1], 3, shifted)
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("偏离固定锚点" in e for e in report["errors"]))
+
+        missing_anchor = copy.deepcopy(load_master_style())
+        missing_anchor["roles"]["heading_1"].pop("placement")
+        with mock.patch.object(master_style, "load_master_style", return_value=missing_anchor):
+            errors = master_style.master_consistency_errors()
+        self.assertTrue(any("1 级标题必须声明固定锚点" in e for e in errors))
+
+        duplicate_anchor = copy.deepcopy(load_master_style())
+        duplicate_anchor["roles"]["heading_3"]["placement"] = {
+            "mode": "left_top",
+            "left_px": 22,
+            "top_px": 93,
+        }
+        with mock.patch.object(master_style, "load_master_style", return_value=duplicate_anchor):
+            errors = master_style.master_consistency_errors()
+        self.assertTrue(any("相同的固定锚点" in e for e in errors))
+
+        out_of_canvas = copy.deepcopy(load_master_style())
+        out_of_canvas["roles"]["heading_1"]["placement"]["center_x_px"] = 2000
+        with mock.patch.object(master_style, "load_master_style", return_value=out_of_canvas):
+            errors = master_style.master_consistency_errors()
+        self.assertTrue(any("1 级标题 top_center 锚点超出画布" in e for e in errors))
+
+    def test_master_style_json_verifier_rejects_t1_t2_field_drift(self):
+        master = load_master_style()
+        tokens = load_tokens()
+
+        def rgb(hex_color: str) -> list[float]:
+            return [int(hex_color[i : i + 2], 16) / 255.0 for i in (1, 3, 5)]
+
+        def build_content() -> dict:
+            materials = {"texts": []}
+            tracks = []
+            for track_key, role_name in (
+                ("T1", "subtitle"),
+                ("T2", "chapter"),
+                ("T3", "review"),
+            ):
+                role = master["roles"][role_name]
+                material_id = f"m_{track_key}"
+                text = "3.1  发起调度" if track_key == "T2" else "示例"
+                expected_clip = master_style.text_clip_settings(text, role_name)
+                style = {
+                    "size": role["font_size"],
+                    "bold": bool(role["has_bold_width"]),
+                    "italic": bool(role["italic_degree"]),
+                    "underline": bool(role["has_underline"]),
+                    "fill": {
+                        "alpha": role["text_alpha"],
+                        "content": {
+                            "solid": {
+                                "alpha": role["text_alpha"],
+                                "color": rgb(role["text_color"]),
+                            }
+                        },
+                    },
+                }
+                materials["texts"].append({
+                    "id": material_id,
+                    "content": json.dumps({"text": text, "styles": [style]}, ensure_ascii=False),
+                    "font_path": common.require_master_font().resolve().as_posix(),
+                    "font_name": master["font"]["family"],
+                    "font_size": role["font_size"],
+                    "text_size": int(round(float(role["font_size"]) * 6)),
+                    "text_color": role["text_color"],
+                    "text_alpha": role["text_alpha"],
+                    "underline": bool(role["has_underline"]),
+                    "italic_degree": int(role.get("italic_degree", 0)),
+                    "alignment": role["alignment"],
+                    "global_alpha": role["global_alpha"],
+                    "letter_spacing": role["letter_spacing"],
+                    "line_spacing": role["line_spacing"],
+                    "background_style": role["background_style"],
+                    "background_color": role["background"],
+                    "background_alpha": role["background_alpha"],
+                    "background_round_radius": role["background_round_radius"],
+                    "background_width": role["frame_width"],
+                    "background_height": role["frame_height"],
+                    "background_horizontal_offset": export_background_offset(
+                        role["frame_horizontal_offset_ui"]
+                    ),
+                    "background_vertical_offset": export_background_offset(
+                        role["frame_vertical_offset_ui"]
+                    ),
+                })
+                tracks.append({
+                    "name": tokens["tracks"][track_key],
+                    "type": "text",
+                    "segments": [{
+                        "material_id": material_id,
+                        "clip": {
+                            "transform": {
+                                "x": expected_clip["transform_x"],
+                                "y": expected_clip["transform_y"],
+                            },
+                            "scale": {
+                                "x": expected_clip["scale_x"],
+                                "y": expected_clip["scale_y"],
+                            },
+                            "rotation": role["rotation"],
+                            "alpha": 1.0,
+                        },
+                    }],
+                })
+            return {"materials": materials, "tracks": tracks}
+
+        self.assertTrue(draft.verify_master_text_styles(build_content())["ok"])
+
+        shifted = build_content()
+        shifted["materials"]["texts"][0]["background_vertical_offset"] = 0.16
+        report = draft.verify_master_text_styles(shifted)
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("background_vertical_offset" in e for e in report["errors"]))
+
+        wrong_size = build_content()
+        t1 = wrong_size["materials"]["texts"][0]
+        parsed = json.loads(t1["content"])
+        parsed["styles"][0]["size"] = 7.0
+        t1["content"] = json.dumps(parsed, ensure_ascii=False)
+        report = draft.verify_master_text_styles(wrong_size)
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("字号应为 6.0" in e for e in report["errors"]))
+
+        centered_chapter = build_content()
+        centered_chapter["tracks"][1]["segments"][0]["clip"]["transform"]["x"] = 0.0
+        report = draft.verify_master_text_styles(centered_chapter)
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("transform.x" in e for e in report["errors"]))
+
+        preset_centered_chapter = build_content()
+        preset_centered_chapter["tracks"][1]["segments"][0]["clip"]["transform"]["x"] = (
+            master["roles"]["chapter"]["transform_x"]
+        )
+        report = draft.verify_master_text_styles(preset_centered_chapter)
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("transform.x" in e for e in report["errors"]))
+
+        missing_font_size = build_content()
+        del missing_font_size["materials"]["texts"][1]["font_size"]
+        report = draft.verify_master_text_styles(missing_font_size)
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("font_size 应为 7.0" in e for e in report["errors"]))
+
+        wrong_text_color = build_content()
+        wrong_text_color["materials"]["texts"][0]["text_color"] = "#FFFFFF"
+        report = draft.verify_master_text_styles(wrong_text_color)
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("text_color 应为 #fff3c4" in e for e in report["errors"]))
+
+    def test_master_style_json_verifier_checks_all_heading_levels_on_t2(self):
+        master = load_master_style()
+        tokens = load_tokens()
+        title_specs = [
+            ("智能调度演示系统", "heading_1"),
+            ("3.1  发起调度", "chapter"),
+            ("采场分配明细", "heading_3"),
+        ]
+
+        def rgb(hex_color: str) -> list[float]:
+            return [int(hex_color[i : i + 2], 16) / 255.0 for i in (1, 3, 5)]
+
+        def material(material_id: str, text: str, role_name: str) -> dict:
+            role = master["roles"][role_name]
+            style = {
+                "size": role["font_size"],
+                "bold": bool(role["has_bold_width"]),
+                "italic": bool(role["italic_degree"]),
+                "underline": bool(role["has_underline"]),
+                "fill": {
+                    "alpha": role["text_alpha"],
+                    "content": {
+                        "solid": {
+                            "alpha": role["text_alpha"],
+                            "color": rgb(role["text_color"]),
+                        }
+                    },
+                },
+            }
+            return {
+                "id": material_id,
+                "content": json.dumps({"text": text, "styles": [style]}, ensure_ascii=False),
+                "font_path": common.require_master_font().resolve().as_posix(),
+                "font_name": master["font"]["family"],
+                "font_size": role["font_size"],
+                "text_size": int(round(float(role["font_size"]) * 6)),
+                "text_color": role["text_color"],
+                "text_alpha": role["text_alpha"],
+                "underline": bool(role["has_underline"]),
+                "italic_degree": int(role.get("italic_degree", 0)),
+                "alignment": role["alignment"],
+                "global_alpha": role["global_alpha"],
+                "letter_spacing": role["letter_spacing"],
+                "line_spacing": role["line_spacing"],
+                "background_style": role["background_style"],
+                "background_color": role["background"],
+                "background_alpha": role["background_alpha"],
+                "background_round_radius": role["background_round_radius"],
+                "background_width": role["frame_width"],
+                "background_height": role["frame_height"],
+                "background_horizontal_offset": export_background_offset(
+                    role["frame_horizontal_offset_ui"]
+                ),
+                "background_vertical_offset": export_background_offset(
+                    role["frame_vertical_offset_ui"]
+                ),
+            }
+
+        def clip(text: str, role_name: str) -> dict:
+            role = master["roles"][role_name]
+            settings = master_style.text_clip_settings(text, role_name)
+            return {
+                "transform": {"x": settings["transform_x"], "y": settings["transform_y"]},
+                "scale": {"x": settings["scale_x"], "y": settings["scale_y"]},
+                "rotation": role["rotation"],
+                "alpha": 1.0,
+            }
+
+        def build_content() -> dict:
+            materials = {"texts": []}
+            t2_segments = []
+            for index, (text, role_name) in enumerate(title_specs, 1):
+                mid = f"m_heading_{index}"
+                materials["texts"].append(material(mid, text, role_name))
+                t2_segments.append({
+                    "material_id": mid,
+                    "clip": clip(text, role_name),
+                })
+            for key, role_name in (("T1", "subtitle"), ("T3", "review")):
+                mid = f"m_{key}"
+                materials["texts"].append(material(mid, "示例", role_name))
+                t2_segments.append({
+                    "material_id": mid,
+                    "clip": clip("示例", role_name),
+                })
+            return {
+                "materials": materials,
+                "tracks": [
+                    {
+                        "name": tokens["tracks"]["T1"],
+                        "type": "text",
+                        "segments": [t2_segments[3]],
+                    },
+                    {
+                        "name": tokens["tracks"]["T2"],
+                        "type": "text",
+                        "segments": t2_segments[:3],
+                    },
+                    {
+                        "name": tokens["tracks"]["T3"],
+                        "type": "text",
+                        "segments": [t2_segments[4]],
+                    },
+                ],
+            }
+
+        expected_roles = [
+            {"text": text, "role": role_name}
+            for text, role_name in title_specs
+        ]
+        content = build_content()
+        report = draft.verify_master_text_styles(
+            content, heading_text_roles=expected_roles
+        )
+        self.assertTrue(report["ok"], report.get("errors"))
+        self.assertEqual(report["roles"]["heading_1"]["checked_segments"], 1)
+        self.assertEqual(report["roles"]["chapter"]["checked_segments"], 1)
+        self.assertEqual(report["roles"]["heading_3"]["checked_segments"], 1)
+        self.assertTrue(draft.verify_master_text_styles(content)["ok"])
+
+        drifted_h3 = build_content()
+        drifted_h3["tracks"][1]["segments"][2]["clip"]["transform"]["x"] = 0.0
+        report = draft.verify_master_text_styles(
+            drifted_h3, heading_text_roles=expected_roles
+        )
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("transform.x" in e for e in report["errors"]))
+
+        wrong_order = build_content()
+        report = draft.verify_master_text_styles(
+            wrong_order,
+            heading_text_roles=[expected_roles[0], expected_roles[2], expected_roles[1]],
+        )
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("与冻结时间线第 2 条标题" in e for e in report["errors"]))
+
+    def test_verify_draft_structure_rejects_v2_reframe_when_expected_zero(self):
+        work = Path(tempfile.mkdtemp(prefix="dv_no_reframe_"))
+        draft_dir = work / "draft"
+        resources = draft_dir / "Resources"
+        resources.mkdir(parents=True)
+        tokens = load_tokens()
+        track_names = tokens["tracks"]
+        base_video = resources / "v1_S1.mp4"
+        base_video.write_bytes(b"clean")
+        reframe_video = resources / "v2_S1_reframe_1.mp4"
+        reframe_video.write_bytes(b"reframe")
+        content = {
+            "materials": {
+                "videos": [
+                    {"id": "v1", "path": str(base_video), "material_name": base_video.name},
+                    {"id": "v2r", "path": str(reframe_video), "material_name": reframe_video.name},
+                ]
+            },
+            "tracks": [
+                {"name": track_names["V1"], "type": "video", "segments": [{"material_id": "v1"}]},
+                {"name": track_names["V2"], "type": "video", "segments": [{"material_id": "v2r"}]},
+                {"name": track_names["T1"], "type": "text", "segments": [{}]},
+                {"name": track_names["T2"], "type": "text", "segments": [{}]},
+                {"name": track_names["T3"], "type": "text", "segments": []},
+                {"name": track_names["A1"], "type": "audio", "segments": [{}]},
+            ],
+        }
+        write_json(draft_dir / "draft_content.json", content)
+        write_json(draft_dir / "draft_meta_info.json", {"draft_name": "test"})
+        with self.assertRaisesRegex(GateError, "零再取景|再取景资源"):
+            draft.verify_draft_structure(
+                draft_dir,
+                expected_counts={"V1": 1, "V2": 1, "T1": 1, "T2": 1, "T3": 0, "A1": 1},
+                expected_reframes=0,
             )
 
     def test_obs_scene_uses_local_monitor_and_preserves_aspect(self):
@@ -1265,6 +2264,7 @@ class ContractTests(unittest.TestCase):
                 "freeze",
                 "record",
                 "voice",
+                "prepare-jianying-voice",
                 "render",
                 "draft",
                 "verify",
@@ -1365,6 +2365,25 @@ class ContractTests(unittest.TestCase):
                 2,
             )
 
+    def test_contract_declares_manual_alignment_gate(self):
+        payload = contract_mod.build_contract()
+        command = next(
+            item for item in payload["commands"] if item["name"] == "native-voice-confirm"
+        )
+        self.assertIn("手动对齐", command["summary"])
+        human_review = next(step for step in payload["fixed_flow"] if step["step"] == "human_review")
+        self.assertIn("手动对齐", human_review["gate"])
+        manual_replace = next(
+            flow
+            for flow in payload["conditional_flows"]
+            if "native-voice-confirm" in flow["commands"]
+        )
+        self.assertIn("手动对齐", manual_replace["note"])
+        redline = next(
+            item for item in payload["immutable_redlines"] if item["id"] == "manual_gates"
+        )
+        self.assertIn("手动对齐", redline["text"])
+
     def test_external_catalog_entries_are_complete_and_dated(self):
         catalog_path = SKILL_ROOT / "assets" / "research" / "external-skills.json"
         raw = json.loads(catalog_path.read_text(encoding="utf-8"))
@@ -1440,6 +2459,86 @@ class ContractTests(unittest.TestCase):
             }.issubset(deep_ids)
         )
         self.assertGreaterEqual(len(raw["skills"]), 15)
+
+
+class TlsPinTests(unittest.TestCase):
+    @staticmethod
+    def _tlv(tag: int, value: bytes) -> bytes:
+        length = len(value)
+        if length < 0x80:
+            encoded = bytes([length])
+        else:
+            raw = length.to_bytes((length.bit_length() + 7) // 8, "big")
+            encoded = bytes([0x80 | len(raw)]) + raw
+        return bytes([tag]) + encoded + value
+
+    def _fake_certificate(self, not_before: bytes, not_after: bytes) -> tuple[bytes, bytes]:
+        algorithm = self._tlv(
+            0x30,
+            self._tlv(0x06, bytes.fromhex("2a864886f70d01010b")) + self._tlv(0x05, b""),
+        )
+        name = self._tlv(
+            0x30,
+            self._tlv(0x31, self._tlv(0x30, self._tlv(0x06, bytes.fromhex("550403")) + self._tlv(0x0C, b"test"))),
+        )
+        validity = self._tlv(0x30, self._tlv(0x18, not_before) + self._tlv(0x18, not_after))
+        spki = self._tlv(0x30, algorithm + self._tlv(0x03, b"\x00\x01\x02\x03"))
+        tbs = self._tlv(
+            0x30,
+            self._tlv(0xA0, self._tlv(0x02, b"\x02"))
+            + self._tlv(0x02, b"\x01")
+            + algorithm
+            + name
+            + validity
+            + name
+            + spki,
+        )
+        cert = self._tlv(0x30, tbs + algorithm + self._tlv(0x03, b"\x00\x04"))
+        return cert, spki
+
+    def test_valid_pin_passes_and_wrong_or_expired_pin_blocks(self):
+        import base64
+
+        cert, spki = self._fake_certificate(b"20250101000000Z", b"20991231235959Z")
+        pin = base64.b64encode(hashlib.sha256(spki).digest()).decode("ascii")
+        info = tls_pin.verify_pinned_tls("https://100.64.0.11:5273/a", pin, cert_der=cert)
+        self.assertEqual(info["spki_sha256"], pin)
+        self.assertEqual(info["origin"], "https://100.64.0.11:5273")
+        with self.assertRaisesRegex(EnvironmentDriftError, "SPKI"):
+            tls_pin.verify_pinned_tls(
+                "https://100.64.0.11:5273/a",
+                base64.b64encode(b"\x01" * 32).decode("ascii"),
+                cert_der=cert,
+            )
+        expired, expired_spki = self._fake_certificate(b"20200101000000Z", b"20210101000000Z")
+        expired_pin = base64.b64encode(hashlib.sha256(expired_spki).digest()).decode("ascii")
+        with self.assertRaisesRegex(EnvironmentDriftError, "有效期内"):
+            tls_pin.verify_pinned_tls("https://100.64.0.11:5273/a", expired_pin, cert_der=expired)
+
+    def test_project_validation_accepts_env_reference_only_for_https(self):
+        self.assertEqual(tls_pin.validate_spki_config("${ENV:DEMO_TLS_PIN}", "https://host:5273/a"), [])
+        self.assertTrue(
+            any("https://" in e for e in tls_pin.validate_spki_config("${ENV:DEMO_TLS_PIN}", "http://host/a"))
+        )
+        self.assertTrue(tls_pin.validate_spki_config("not-base64", "https://host/a"))
+
+    def test_launch_args_are_exact_pin_without_global_ignore_flag(self):
+        import base64
+
+        pin = base64.b64encode(hashlib.sha256(b"k" * 32).digest()).decode("ascii")
+        project = {
+            "environment": {
+                "app_url": "https://100.64.0.11:5273/agent/ChatbotAgent",
+                "tls_spki_sha256": "${ENV:DEMO_TLS_PIN}",
+            }
+        }
+        with mock.patch.object(tls_pin, "get_value", return_value=pin):
+            with mock.patch.object(tls_pin, "verify_pinned_tls", return_value={"ok": True}):
+                args = tls_pin.browser_launch_args(project)
+                self.assertIn("--ignore-certificate-errors-spki-list=" + pin, args)
+                self.assertNotIn("--ignore-certificate-errors", args)
+                with self.assertRaisesRegex(EnvironmentDriftError, "同一 origin"):
+                    tls_pin.ensure_pinned_origin(project, "https://other.example/")
 
 
 if __name__ == "__main__":

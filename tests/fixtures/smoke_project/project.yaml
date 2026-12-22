@@ -1,6 +1,7 @@
 schema: 1
 title: "任务分派演示 Skill 烟雾测试"
 delivery_name: "任务分派演示烟雾测试"
+reframe_enabled: true
 
 environment:
   capture_route: browser
@@ -74,9 +75,11 @@ chapters:
             duration_seconds: 1.4
         reframes:
           - center: [1240, 360]
-            scale: 1.45
+            scale: 1.2
             start_seconds: 2.2
             duration_seconds: 1.2
+        reframe_target_type: report_metric
+        reframe_context_rect: [900, 200, 500, 200]
         cursor: null
         allow_variation: []
         hold_seconds: 0

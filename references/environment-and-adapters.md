@@ -25,20 +25,20 @@
 - **Chrome/Edge**：安装官方 Chrome 或 Edge，或在 `.env` 设置 `DV_CHROME` 指向浏览器可执行文件。只使用本机浏览器，不要求下载专用 Chromium。
 - **OBS**：访问 <https://obsproject.com/download> 安装，或在 `.env` 设置 `DV_OBS`。不同版本配置字段可能不同，必须按环境内生成结果与实机试录验证。
 - **剪映专业版**：安装 Windows 剪映专业版，或在 `.env` 设置 `DV_JIANYING`。版本变化后要重新做首次打开、播放、保存验证。
-- **Noto Sans CJK 字体**：先运行 `scripts\install_font.ps1` 安装到当前用户字体目录，再完全退出并重开剪映。Skill 内部渲染可直接读取 `assets/fonts`，但剪映文本轨要求字体已在系统用户字体目录中存在。
-- **剪映文本预设**：先安装字体，再运行 `.\dv.cmd presets --install`。它会备份已有 `Text_V2`，写入 T1/T2/T3 三个 `.textpreset` 与封面，之后重启剪映。当前格式按 11.9.x Text_V2 v6 生成；其他版本若界面不识别，需核对版本并实际验证，不能只凭 JSON 判断生效。
+- **剪映系统字体 / Windows 中文字体**：母版 T1/H1/T2/H3/T3 沿用剪映自带的系统字体 `Resources/Font/SystemFont/zh-hans.ttf`，只有缺失时才回退到 Windows 微软雅黑 `msyh.ttc`。两者由剪映或 Windows 提供，Skill 不安装、不替换；随 Skill 保留的 Noto Sans CJK 仅作参考资产，不用于母版样式。
+- **剪映文本预设（只读）**：用户 `00_母版草稿` 与原生 `Text_V2` 预设是母版基准，不得覆盖、重装或改写；`.\dv.cmd presets --install` 会被门控拒绝。`.\dv.cmd presets` 只在 Skill 内生成 T1/H1/T2/H3/T3 预设资产副本（用于核对与分发），不会写入剪映；其中 T1、T2（二级标题）与 T3 锁定用户母版，H1 与 H3 是按同一母版字体/配色语言新增的 Skill 预设。
 - **中文 Windows TTS**：打开“设置 → 时间和语言 → 语音 → 添加语音”，安装“中文（简体）”，再重新运行 preflight；脚本不自动跳设置页、不下载系统包。
 
 预检报告还包含两类**非阻断提示**：
 
 - `auth_expected=true` 导致的“登录后复核”：预检未登录，正文/主题核对延后到真实 take。
-- 剪映标准文本预设未安装：草稿仍可生成，但剪映界面没有统一的 T1/T2/T3 预设；需要统一时执行 `presets --install`。
+- 草稿文本样式直接写入锁定母版快照，不依赖安装剪映文本预设；如用户原生预设或母版漂移，会由母版一致性门控阻断。
 
 ## 预检语义与 `auth_expected`
 
 浏览器/自动路线会真实打开 `environment.app_url`，且明确 `ignore_https_errors=False`：
 
-- 永远检查 DNS/网络连接、重定向后的页面可达性、HTTPS 信任链、HTTP 状态和禁止的错误；证书错误必须修复，不能绕过。
+- 默认永远检查 DNS/网络连接、重定向后的页面可达性、HTTPS 信任链、HTTP 状态和禁止的错误；证书错误必须修复。唯一的显式例外是项目填写 `environment.tls_spki_sha256`：仅对该确切 HTTPS origin 使用叶证书 SPKI 公钥固定，并在预检与每次录制前复核指纹和有效期；不自动接受其他 origin，也不设置全局 `--ignore-certificate-errors`。
 - `auth_expected: false`（默认）时，任何 HTTP 4xx/5xx、空正文、`forbidden_text` 命中、缺少 `app_ready_text`、或主题与参考明显冲突都会让预检失败。
 - `auth_expected: true` 时，预检允许 401/403 或跳转登录页作为“尚未登录”的正常状态，仍拒绝其他 4xx/5xx、网络失败和证书错误。此时返回 `auth_deferred: true` 并给出非阻断提示，说明登录后的主题、主体文字、`forbidden_text` 和 `must_show` 将在真实 take 中强制检查。
 - 是否登录不能靠“页面是 200”判断；`auth_expected` 应由用户确认入口确实会进入登录流。登录后的录制步骤应立即写入明确操作并设置 `app_ready_text`，避免登录页恰好也通过。
@@ -59,6 +59,7 @@
 
 - 打开页面超时、HTTP 5xx、429、浏览器启动阶段网络/目标页瞬态错误：`TransientInfraError`，自动最多重试 2 次，每次独立 take。
 - HTTPS 证书/TLS 错误、批准 URL 返回普通 4xx、主题/登录主体不符、`forbidden_text`：`EnvironmentDriftError`，立即暂停为 `blocked_environment`。
+- 使用 `tls_spki_sha256` 时，指纹缺失/不匹配、证书过期、连接失败或重定向到其他 origin，同样按环境漂移阻断。
 - 必看内容缺失、操作后页面与批准脚本不同、非 `goto` 步骤超时：`ScenarioMismatchError`，停止为 `revision_required`，不改稿、不抽卡。
 - 页面脚本错误、状态互相矛盾、工具失败：`ProductBugError`，停止为 `blocked_product_bug`，保留截图与 traceback 等用户修复。
 
@@ -103,8 +104,8 @@ OBS 的显示器设备 ID 与每台机器相关，不能复制别人的 Scene JS
 Skill 不通过 GUI 自动操作剪映，也不绕过会员或授权：
 
 - 草稿由 `draft` 直接在最终草稿根目录生成，默认避免覆盖，媒体全部复制到该草稿的 `Resources`，并生成 `demo_video_draft_manifest.json`。默认根目录优先取 `.env` 的 `DV_JIANYING_DRAFTS`，其次使用标准本地草稿目录，最后回退到 `~/Videos/demo-video-projects`；也可用 `--draft-root` 显式指定。
-- T1/T2/T3 文本样式由 `tokens.json` 写入草稿；本机剪映中的标准预设需另外安装。V2 图层按每段坐标动态生成，不依赖剪映组合预设。
-- 草稿结构在生成后自动检查：六条标准轨道存在、类型正确、精确片段数匹配、所有素材在草稿目录内且存在、V1 使用干净底轨且哈希匹配。
+- T1/H1/T2/H3/T3 文本样式由 `tokens.json` 与锁定母版快照 `assets/styles/jianying-master.json` 共同写入草稿，同时回填剪映 `type=text` 素材的字体、字号、颜色和文本框字段；标题轨 T2 可按 `level` 使用 H1（一级，顶部居中锚点 `(960,30)`）、T2 章节（二级，左上锚点 `(22,93)`）、H3（三级，左上锚点 `(48,188)`）。本机剪映原生预设只读，不覆盖、不安装。V2 默认只生成透明重点框 PNG（按每段真实坐标动态生成），不依赖剪映组合预设；全屏再取景默认关闭，只有项目顶层显式 `reframe_enabled: true` 才允许，单段倍率 1.1–1.25、时长 ≤4 秒、每段最多 1 个、项目覆盖 ≤25%，且必须提供 `reframe_context_rect` 并保证裁切后仍完整可见；输入框、登录框等首屏区域禁止全屏再取景。
+- 草稿结构在生成后自动检查：六条标准轨道存在、类型正确、精确片段数匹配（T2 数量等于显式 `titles` 条目数，缺省为 1）、所有素材在草稿目录内且存在、V1 使用干净底轨且哈希匹配；逐字段核对 T1/T2/T3 草稿 JSON（T2 按冻结顺序分别核对各标题级别）并用母版封面做视觉基准校验，任何偏差直接阻断。零再取景项目还要求 V2 只含透明 PNG，出现任何 `.mp4` 或 `reframe` 文件即失败。母版草稿与用户原生预设只读，自动测试不得修改它们。
 - **真实剪映打开、播放、保存**是人工实机门控。程序能解析明文 JSON 不等于剪映一定能加载；不同剪映版本和设备必须实机确认。
 - 剪映首次保存后可能把 `draft_content.json` 变成密文。这是正常现象；此时 `verify` 会沿用生成时 manifest 做轨道/资源复核（`structure_recheck: manifest_only`），绝不尝试解密、修改密文或写根索引。后续仍由剪映打开、导出。
 - **不要移动已加密草稿后只重连部分媒体**。移动会导致相对/绝对资源引用与加密正文内的路径脱节，常见表现是“画面有、音频或 V1 媒体丢失”。正确做法：保留旧草稿，在最终位置重新运行 `.\dv.cmd draft <项目> --draft-root <最终根目录>`，确认新 manifest 全部素材在线，再让剪映打开新草稿并重做验收。

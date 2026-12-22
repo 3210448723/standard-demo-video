@@ -18,6 +18,7 @@ import yaml
 SKILL_ROOT = Path(__file__).resolve().parents[2]
 ASSETS = SKILL_ROOT / "assets"
 STYLE_PATH = ASSETS / "styles" / "tokens.json"
+MASTER_STYLE_PATH = ASSETS / "styles" / "jianying-master.json"
 PROJECT_FILE = "project.yaml"
 STATE_DIR = ".demo-video"
 
@@ -61,6 +62,54 @@ def load_tokens() -> dict[str, Any]:
     return json.loads(STYLE_PATH.read_text(encoding="utf-8"))
 
 
+def load_master_style() -> dict[str, Any]:
+    data = json.loads(MASTER_STYLE_PATH.read_text(encoding="utf-8"))
+    if data.get("schema") != 1:
+        raise GateError("剪映母版样式快照 schema 必须为 1")
+    roles = data.get("roles")
+    if not isinstance(roles, dict):
+        raise GateError("剪映母版样式快照缺少 roles")
+    required_numeric = (
+        "font_size",
+        "scale_x",
+        "scale_y",
+        "transform_x",
+        "transform_y",
+        "frame_width",
+        "frame_height",
+        "frame_horizontal_offset_ui",
+        "frame_vertical_offset_ui",
+        "background_alpha",
+        "background_round_radius",
+        "text_alpha",
+        "global_alpha",
+    )
+    for name in ("subtitle", "heading_1", "chapter", "heading_3", "review"):
+        role = roles.get(name)
+        if not isinstance(role, dict):
+            raise GateError(f"剪映母版样式快照缺少 {name} 角色")
+        for field in required_numeric:
+            value = role.get(field)
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                raise GateError(f"母版角色 {name}.{field} 必须是数字")
+        for field in ("frame_horizontal_offset_ui", "frame_vertical_offset_ui"):
+            if not 0.0 <= float(role[field]) <= 1.0:
+                raise GateError(f"母版角色 {name}.{field} 必须在 0 到 1 之间")
+        for field in (
+            "text_color",
+            "background",
+        ):
+            raw = role.get(field)
+            if not isinstance(raw, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", raw):
+                raise GateError(f"母版角色 {name}.{field} 必须是 #RRGGBB 颜色")
+    return data
+
+
+def export_background_offset(ui_offset: float) -> float:
+    """Convert Jianying's UI 0..1 background offset to its exported -1..1 value."""
+    return float(ui_offset) * 2.0 - 1.0
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -76,6 +125,41 @@ def sha256_bytes(data: bytes) -> str:
 def stable_hash(value: Any) -> str:
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return sha256_bytes(raw)
+
+
+def style_hash() -> str:
+    """Hash both renderer tokens and the locked Jianying master style."""
+    return stable_hash({"tokens": load_tokens(), "master": load_master_style()})
+
+
+def resolve_master_font() -> Path | None:
+    """Resolve only the system CJK font referenced by the locked master snapshot."""
+    master = load_master_style()
+    font = master.get("font") or {}
+    resource = str(font.get("resource") or "zh-hans.ttf")
+    fallback = str(font.get("fallback_resource") or "msyh.ttc")
+    local = os.environ.get("LOCALAPPDATA")
+    candidates: list[Path] = []
+    if local:
+        apps = Path(local) / "JianyingPro" / "Apps"
+        if apps.is_dir():
+            candidates.extend(sorted(apps.glob(f"*/Resources/Font/SystemFont/{resource}")))
+    windir = Path(os.environ.get("WINDIR", "C:/Windows"))
+    candidates.append(windir / "Fonts" / fallback)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def require_master_font() -> Path:
+    path = resolve_master_font()
+    if path is None:
+        raise GateError(
+            "未找到母版所用系统中文字体（剪映 zh-hans.ttf 或 Windows 微软雅黑）；"
+            "不得静默替换为 Noto。请先安装剪映专业版或中文字体并运行 preflight。"
+        )
+    return path
 
 
 def read_json(path: Path) -> Any:

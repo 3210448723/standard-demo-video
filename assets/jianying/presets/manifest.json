@@ -1,28 +1,76 @@
 {
-  "schema": 1,
+  "schema": 3,
   "format": "JianyingPro Text_V2 version 6 (validated on 11.9.3.14945)",
-  "font": "Noto Sans CJK SC",
+  "style_profile": "user-master-presets-2026-12-10",
+  "style_hash": "c83c9207f7ff21cfa834ce2f21745cdd6bf1744297ecb8277fdc95cf09a806cc",
+  "font": "系统",
+  "heading_levels": {
+    "1": "heading_1",
+    "2": "chapter",
+    "3": "heading_3"
+  },
   "presets": [
     {
       "key": "T1",
+      "role": "subtitle",
       "name": "T1_主字幕",
       "file": "T1_主字幕.textpreset",
       "cover": "T1_主字幕_cover.jpg",
-      "font": "Noto Sans CJK SC"
+      "font": "系统",
+      "heading_level": null,
+      "anchor": null
+    },
+    {
+      "key": "H1",
+      "role": "heading_1",
+      "name": "H1_一级标题",
+      "file": "H1_一级标题.textpreset",
+      "cover": "H1_一级标题_cover.jpg",
+      "font": "系统",
+      "heading_level": 1,
+      "anchor": {
+        "mode": "top_center",
+        "center_x_px": 960,
+        "top_px": 30
+      }
     },
     {
       "key": "T2",
+      "role": "chapter",
       "name": "T2_章节标题",
       "file": "T2_章节标题.textpreset",
       "cover": "T2_章节标题_cover.jpg",
-      "font": "Noto Sans CJK SC"
+      "font": "系统",
+      "heading_level": 2,
+      "anchor": {
+        "mode": "left_top",
+        "left_px": 22,
+        "top_px": 93
+      }
+    },
+    {
+      "key": "H3",
+      "role": "heading_3",
+      "name": "H3_三级标题",
+      "file": "H3_三级标题.textpreset",
+      "cover": "H3_三级标题_cover.jpg",
+      "font": "系统",
+      "heading_level": 3,
+      "anchor": {
+        "mode": "left_top",
+        "left_px": 48,
+        "top_px": 188
+      }
     },
     {
       "key": "T3",
+      "role": "review",
       "name": "T3_审校备注",
       "file": "T3_审校备注.textpreset",
       "cover": "T3_审校备注_cover.jpg",
-      "font": "Noto Sans CJK SC"
+      "font": "系统",
+      "heading_level": null,
+      "anchor": null
     }
   ]
 }

@@ -113,7 +113,7 @@ def check_standard_delivery(workspace: Path) -> None:
     state = read_json(project / ".demo-video" / "state.json")
     draft_dir = Path(state["draft_dir"])
     manifest = read_json(draft_dir / "demo_video_draft_manifest.json")
-    expected_counts = {"V1": 4, "V2": 9, "T1": 4, "T2": 2, "T3": 1, "A1": 4}
+    expected_counts = {"V1": 4, "V2": 9, "T1": 4, "T2": 1, "T3": 1, "A1": 4}
     assert_ok(
         manifest["expected_track_counts"] == expected_counts,
         f"草稿精确轨道数不符：{manifest['expected_track_counts']}",
@@ -121,10 +121,18 @@ def check_standard_delivery(workspace: Path) -> None:
     actual_counts = {row["name"]: row["segments"] for row in manifest["tracks"]}
     assert_ok(actual_counts["V1 录屏"] == 4, "V1 应为 4 段")
     assert_ok(actual_counts["V2 着重框"] == 9, "V2 应为 9 段")
+    assert_ok(actual_counts["T2 章节标题"] == 1, "T2 应仅在片头保留 1 段标题")
     assert_ok(actual_counts["T3 审校备注"] == 1, "T3 应仅保留 1 条审校备注")
     assert_ok(manifest["all_materials_inside_and_exist"] is True, "草稿素材必须全部在线")
     assert_ok(manifest["v1_clean_verified"] is True, "V1 必须使用干净底轨")
     assert_ok(len(manifest["v1_clean_assets"]) == 4, "应记录 4 个 V1 干净底轨")
+    master_style = manifest.get("master_style_verification") or {}
+    assert_ok(master_style.get("ok") is True, f"草稿必须继承锁定母版样式：{master_style}")
+    assert_ok(
+        (master_style.get("roles") or {}).get("subtitle", {}).get("ok") is True
+        and (master_style.get("roles") or {}).get("chapter", {}).get("ok") is True,
+        "T1/T2 必须逐字段通过母版样式核对",
+    )
     assert_ok(
         sum(1 for row in manifest["v2_overlay_assets"] if row.get("kind") == "reframe") == 1,
         "V2 应包含 1 个再取景素材",

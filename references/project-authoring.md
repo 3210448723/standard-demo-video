@@ -8,7 +8,8 @@
 
 - `capture_route`：`browser` 为隔离 Chrome；`obs` 为人工桌面录制；`manual` 为导入现成视频；`auto` 仅用于已勘察并明确解析后的场景。
 - `app_url`：填写最终要录制的那一个版本、端口和路由。`browser`/`auto` 路线使用非内置测试适配器时必须填写，且只允许 `http://`、`https://` 或本机测试用 `file://`；不得内嵌用户名或密码。开发版地址变化属于环境变化，旧 take 指纹会失效。
-- `auth_expected`：布尔值，缺省 `false`。只有入口在未登录时会返回 401/403 或跳转登录页时才设为 `true`。它只把“登录后的正文与主题核对”延后到真实 take；可达性、重定向、HTTPS 证书、HTTP 状态和禁止错误仍会在预检中检查，证书问题绝不忽略。
+- `auth_expected`：布尔值，缺省 `false`。只有入口在未登录时会返回 401/403 或跳转登录页时才设为 `true`。它只把“登录后的正文与主题核对”延后到真实 take；可达性、重定向、HTTPS 证书、HTTP 状态和禁止错误仍会在预检中检查。默认使用严格证书链校验，绝不全局忽略证书错误。
+- `tls_spki_sha256`：可选的开发环境例外，值必须为 `${ENV:变量名}` 或 Base64 编码的 32 字节 SHA-256，且仅能用于确切的 `https://` origin。指纹通过本地 `.env` 注入；预检和正式录制都会读取当前叶证书公钥、核对指纹与有效期，并禁止跳转到其他 origin。它用明确公钥固定代替该 origin 的 CA/主机名校验，不提供 `ignore_https_errors` 开关，也不改变其他站点的严格验证。
 - `app_version`：可选但建议填写被测系统版本或提交标识；它进入采集指纹，版本变化会使旧 take 不匹配。
 - `app_ready_text`：可选字符串。登录或主体加载完成后必须出现的关键文字；真实 take 会强制在可见文本中核对，缺失会把环境判为漂移。
 - `forbidden_text`：可选字符串列表。录制画面可见文本出现其中任一词，立即阻断并提示清理自动化浮层、恢复提示或无关窗口。
@@ -17,6 +18,12 @@
 - `notes`：只写场景约束，不放账号、密码、Cookie 或令牌。
 - `target_duration_seconds`：可选正数。填写后自动验收要求成片位于目标值的 ±10% 内；不能用截断配音或加速凑时长。
 
+## 全局再取景开关
+
+- `reframe_enabled`：布尔值，缺省为 `false`。全屏再取景默认关闭；只有本任务确实需要时才在项目顶层显式改为 `true`，并在对应 segment 声明 `reframe_target_type` 与 `reframe_context_rect`。
+- 未开启或没有声明再取景时，V2 只允许透明重点框/光标 PNG；任何 V2 `.mp4`、`reframe` 资源或草稿目录残留都会在 `draft`/`verify` 被阻断。
+- 输入框、登录框、提示词框等首屏区域禁止全屏再取景，即使项目开启再取景也不得声明 `input`/`login`/`prompt`/`form`/`search_box` 目标。
+
 ## 配音
 
 - `voice.provider`：当前固定为 `windows`。
@@ -24,16 +31,40 @@
 - `voice.rate`：-10 到 10 的整数；`voice.volume`：0 到 100 的整数。
 - `voice.final_voice`：
   - `windows`：Windows 内置 TTS 直接形成终版。
-  - `jianying`：Windows TTS 先作为可替换 A1 与计时骨架，再人工在剪映替换或用 `import-voice` 回传 WAV。详见 [环境与适配](environment-and-adapters.md)。
+  - `jianying`：Windows TTS 先作为可替换 A1 与计时骨架，再人工在剪映替换、用 `import-voice` 逐段回传 WAV，或用 `prepare-jianying-voice` 批量桥接采集剪映草稿中的 `textReading/` 音色。详见 [环境与适配](environment-and-adapters.md)。
+- `voice.final_voice_name`：可选，当 `final_voice: jianying` 时填写剪映音色名称（如“新闻女声”），用于配音桥接匹配与验收。
 
-## 章节、段落与覆盖矩阵
+## 标题、章节、段落与覆盖矩阵
+
+### 标题（`titles`，可选）
+
+`titles` 是顶层显式标题列表，最多使用一级、二级、三级三种层级；每条只有三个字段：
+
+```yaml
+titles:
+  - level: 1
+    text: "智能调度演示系统"
+    segment_id: "S101-001"
+  - level: 2
+    text: "3.1  发起调度"
+    segment_id: "S301-001"
+  - level: 3
+    text: "采场分配明细"
+    segment_id: "S301-002"
+```
+
+- `level`：1（首页/系统主要信息）、2（章节/流程名称）、3（章节内小节）；其他值阻断。
+- `text`：单行；二级标题必须写成 `<章>.<节>  <标题>`（编号与标题之间两个空格），并按母版系统字体实测宽度，超出对应级别可用宽度直接阻断。
+- `segment_id`：必须是已存在的 segment；标题从该段第 0 帧开始固定显示 75 帧（2.5 秒），该段不足 2.5 秒时时间线会自动延长。同一段起点最多一个标题，避免 T2 片段重叠；所有标题片段也不得时间重叠。
+- 固定锚点由 Skill 管理，不在项目书填写坐标：一级顶部居中 `(960, 30)`、二级左上 `(22, 93)`、三级左上 `(48, 188)`；生成器按当前文本实际宽度计算 `transform_x/transform_y`。
+- 省略 `titles` 时兼容旧项目：只把首个章节渲染为片头唯一二级标题 `<首章id>  <首章title>`，绑定第一段；其余章节不会自动生成标题。当前 `r003` 及同型分集视频保持这一默认行为。
 
 ### 章节
 
 - `id` 必须形如 `3.1`、`3.2`，不能补零，且在所有章节中严格递增。
 - `title` 只写标题，不再重复编号；渲染统一为 `3.1  标准任务分派`（编号与标题之间两个空格）。
-- 标题会按 `tokens.json` 的粗体字体和像素尺寸做实际字宽校验，超出可用宽度必须缩短或拆分。
-- 每个章节的第一段必须能覆盖固定 75 帧（2.5 秒）的章节标题显示时长。
+- 标题会按母版系统字体与 `tokens.json` 的预览像素尺寸做实际字宽校验，超出可用宽度必须缩短或拆分。
+- `chapters` 用于分割脚本、字幕、覆盖与审校；省略 `titles` 时只在第一段开头显示首个章节的二级标题 75 帧，其余章节不生成额外 T2 标题。
 
 ### Segment
 
@@ -44,7 +75,9 @@
 - `must_say`：字符串列表，每项必须原样出现在 `narration` 中，防止漏讲业务术语。
 - `must_show`：**必填且不能为空**。浏览器路线只认可当前截图视口内实际可见的文字；`file.manual` 路线由人工清单核对；`project.script` 必须按同一结构报告观察结果。对“区域分配明细”“补充字段 · 2 条记录”等易漏细节，应分别写清。
 - `annotations`：最多 3 个。每项含 `rect: [x, y, w, h]`（1920×1080 内）、可选 `target`、`start_seconds`（非负）、`duration_seconds`（不得小于 0.4 秒）。重点框不能靠渲染器猜测位置。
-- `reframes`：最多 3 个全屏再取景。每项含 `center: [x, y]`、`scale`（1.1–2.5）、`start_seconds`、`duration_seconds`（不得小于 0.6 秒）。再取景之间不得时间重叠，也不得与 `annotations` 重叠；与 `cursor` 不能同时设置。
+- `reframes`：可选，默认关闭；只有项目顶层 `reframe_enabled: true` 时才允许使用。每段最多 1 个，每项含 `center: [x, y]`、`scale`（1.1–1.25）、`start_seconds`、`duration_seconds`（0.6–4.0 秒）；覆盖 segment 比例不得超过 25%。不得从 `0.3s` 开始覆盖整段，不得与 `annotations` 重叠，也不能与 `cursor` 同时设置。
+- `reframe_target_type`：启用再取景的 segment 必填，只允许 `report_detail`、`report_metric`、`report_table`、`chart`、`other`；`input`、`login`、`prompt`、`form`、`search_box` 一律拒绝。
+- `reframe_context_rect`：启用再取景的 segment 必填，`[x, y, w, h]` 表示必须留在裁切画面内的标题、列头或上下文；生成器会按倍率和中心计算实际裁切区域，若不能完整包含该矩形就阻断。
 - `cursor`：可选 `[x, y]` 或 `{x, y}`，必须在 1920×1080 内。光标可与重点框同时出现，但不能与再取景同时出现。
 - `review_note`：可选，最多 80 字符；只写入剪映 T3 审校轨，永远不进入程序化 MP4 或正式导出。
 - `hold_seconds`：0–30 秒，表示不讲话但保留画面的阅读停顿。
@@ -160,7 +193,7 @@ params:
 
 1. 端口、路由、被测版本、账号角色、候选项、独立会话、撤销/重做场景和提示词是否一致。
 2. `coverage` 是否非空且把所有大纲子项单列；`must_say` 与 `must_show` 是否覆盖易漏细节；按冷启动/静音视角检查每条声明是否有可观察证据（起始状态 → 操作 → 结果 → 验证）。
-3. 每一步 `browser.steps` 或项目适配器在目标页面可执行；重点框、再取景和光标坐标没有猜测。
+3. 每一步 `browser.steps` 或项目适配器在目标页面可执行；重点框、再取景和光标坐标没有猜测；未显式需要时 `reframe_enabled` 应保持 `false`。如填写 `titles`，逐条核对层级、绑定 segment、二级标题编号格式与预期显示时段。
 4. `review_note` 只放编辑提示且不会进入成片；补充说明、可选字段等业务属性说明正确。
 5. 终版音色是 Windows TTS 还是剪映人工替换流程。
 6. 若引用外部工具/Skill 的产出：来源、版本、许可和限制已记录，文件位于受控路径或已转为项目配置；外部成片/带叠加层录屏不能冒充干净 V1 或真实 take。

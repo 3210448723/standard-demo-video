@@ -5,11 +5,10 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageColor, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 from .capture import _take_media_intact
 from .common import (
-    ASSETS,
     DVError,
     GateError,
     load_state,
@@ -20,15 +19,15 @@ from .common import (
     sha256_file,
     write_json,
 )
+from .master_style import (
+    assert_master_visual_baseline,
+    make_caption_png,
+    make_heading_png,
+    verify_heading_png_anchor,
+)
 from .media import concat_wavs, loudness_r128, pad_wav_exact, run_ffmpeg
 from .narrator import build_timeline, generate_voice, voice_overrides_hash
-from .project import capture_fingerprint, get_release, render_fingerprint, wrapped_lines
-
-
-def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
-    tokens = load_tokens()
-    name = tokens["font"]["bold" if bold else "regular"]
-    return ImageFont.truetype(str(ASSETS / "fonts" / name), size)
+from .project import capture_fingerprint, get_release, render_fingerprint
 
 
 def _color_filter(tokens: dict[str, Any]) -> str:
@@ -55,113 +54,6 @@ def _color_encode_args(tokens: dict[str, Any]) -> list[str]:
 
 def _frame_count(seconds: float, fps: int) -> int:
     return max(1, int(round(float(seconds) * fps)))
-
-
-def _rounded_text_overlay(
-    text: str,
-    *,
-    size: int,
-    bold: bool,
-    text_color: str,
-    bg_color: str,
-    bg_alpha: float,
-    radius: int,
-    pad_x: int,
-    pad_y: int,
-    max_width: int,
-    max_units: float | None,
-    target: Path,
-) -> None:
-    font = _font(size, bold)
-    lines = wrapped_lines(text, max_units) if max_units else [text]
-    line_gap = 10
-    line_sizes = []
-    for line in lines:
-        bbox = ImageDraw.Draw(Image.new("RGBA", (1, 1))).textbbox((0, 0), line, font=font)
-        line_sizes.append((bbox[2] - bbox[0], bbox[3] - bbox[1]))
-    text_w = min(max_width - pad_x * 2, max(w for w, _ in line_sizes))
-    line_h = max(h for _, h in line_sizes)
-    box_w = text_w + pad_x * 2
-    box_h = len(lines) * line_h + max(0, len(lines) - 1) * line_gap + pad_y * 2
-    overlay = Image.new("RGBA", (1920, 1080), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    rgb = ImageColor.getrgb(bg_color)
-    draw.rounded_rectangle(
-        (0, 0, box_w - 1, box_h - 1),
-        radius=radius,
-        fill=(*rgb, round(bg_alpha * 255)),
-    )
-    y = pad_y
-    for line, (w, _) in zip(lines, line_sizes):
-        draw.text(((box_w - w) / 2, y), line, font=font, fill=text_color)
-        y += line_h + line_gap
-    overlay.save(target)
-
-
-def _place_overlay(
-    canvas: Path,
-    layer: Image.Image,
-    *,
-    top: int | None = None,
-    bottom: int | None = None,
-    x: int | None = None,
-) -> None:
-    base = Image.new("RGBA", (1920, 1080), (0, 0, 0, 0))
-    layer_box = layer.getbbox()
-    if layer_box is None:
-        base.save(canvas)
-        return
-    crop = layer.crop(layer_box)
-    left = x if x is not None else (1920 - crop.width) // 2
-    y = top if top is not None else (1080 - bottom - crop.height)
-    base.alpha_composite(crop, (int(left), int(y)))
-    base.save(canvas)
-
-
-def make_caption_png(text: str, target: Path) -> None:
-    tokens = load_tokens()
-    s = tokens["subtitle"]
-    raw = Path(str(target) + ".raw.png")
-    _rounded_text_overlay(
-        text,
-        size=s["pixel_size"],
-        bold=False,
-        text_color=s["text_color"],
-        bg_color=s["background"],
-        bg_alpha=s["background_alpha"],
-        radius=s["radius"],
-        pad_x=s["padding_x"],
-        pad_y=s["padding_y"],
-        max_width=s["max_width"],
-        max_units=s["max_line_units"],
-        target=raw,
-    )
-    with Image.open(raw).convert("RGBA") as layer:
-        _place_overlay(target, layer, bottom=s["bottom_margin"])
-    raw.unlink(missing_ok=True)
-
-
-def make_chapter_png(text: str, target: Path) -> None:
-    tokens = load_tokens()
-    s = tokens["chapter"]
-    raw = Path(str(target) + ".raw.png")
-    _rounded_text_overlay(
-        text,
-        size=s["pixel_size"],
-        bold=True,
-        text_color=s["text_color"],
-        bg_color=s["background"],
-        bg_alpha=s["background_alpha"],
-        radius=s["radius"],
-        pad_x=s["padding_x"],
-        pad_y=s["padding_y"],
-        max_width=1740,
-        max_units=None,
-        target=raw,
-    )
-    with Image.open(raw).convert("RGBA") as layer:
-        _place_overlay(target, layer, top=s["top_margin"])
-    raw.unlink(missing_ok=True)
 
 
 def make_focus_png(rects: list[list[int]], target: Path) -> None:
@@ -606,6 +498,7 @@ def _master_audio(
 
 def render_release(project_value: str | Path, release_id: str | None = None) -> dict[str, Any]:
     contract, project, release_dir = get_release(project_value, release_id)
+    assert_master_visual_baseline()
     tokens = load_tokens()
     voice_manifest = generate_voice(project_value, contract["release_id"])
     takes_by_id: dict[str, dict[str, Any]] = {}
@@ -657,7 +550,6 @@ def render_release(project_value: str | Path, release_id: str | None = None) -> 
     ):
         d.mkdir()
 
-    title_pngs: dict[str, Path] = {}
     output_segments: list[Path] = []
     padded_wavs: list[Path] = []
     srt_lines: list[str] = []
@@ -765,30 +657,52 @@ def render_release(project_value: str | Path, release_id: str | None = None) -> 
                 }
             )
 
-        title_png = None
-        if item.get("chapter_first"):
-            title = (
-                Path(title_pngs[item["chapter_id"]])
-                if item["chapter_id"] in title_pngs
-                else overlays_dir / f"title_{item['chapter_id']}.png"
+        title_records: list[dict[str, Any]] = []
+        title_frames_default = int(tokens["headings"]["duration_frames"])
+        for title_item in item.get("titles") or []:
+            level = int(title_item["level"])
+            title_text = str(title_item["text"])
+            title = overlays_dir / f"{sid}_title_L{level}.png"
+            make_heading_png(title_text, level, title)
+            title_anchor = verify_heading_png_anchor(title_text, level, title)
+            if not title_anchor.get("ok"):
+                raise GateError(
+                    f"{level} 级标题固定锚点校验失败："
+                    + "；".join(title_anchor.get("errors") or [])
+                )
+            title_duration_frames = int(
+                title_item.get("duration_frames", title_frames_default)
             )
-            if not title.is_file():
-                make_chapter_png(item["chapter_title"], title)
-            title_pngs[item["chapter_id"]] = title
-            title_seconds = min(
-                duration,
-                item.get("title_frames", tokens["chapter"]["duration_frames"]) / fps,
-            )
+            title_seconds = title_duration_frames / fps
+            if title_seconds > duration + 1e-6:
+                raise GateError(
+                    f"{sid} 的 {level} 级标题需要 {title_seconds:.3f}s，"
+                    f"超过片段时长 {duration:.3f}s；不允许静默截断标题"
+                )
             title_png = str(title)
             overlays.append(
                 {
                     "kind": "image",
-                    "type": "chapter",
+                    "type": "heading",
+                    "level": level,
                     "path": str(title),
                     "start": 0.0,
                     "end": title_seconds,
                 }
             )
+            title_records.append({
+                "level": level,
+                "role": title_anchor.get("role"),
+                "text": title_text,
+                "asset": title_png,
+                "anchor": title_anchor,
+                "start_seconds": 0.0,
+                "duration_seconds": title_seconds,
+            })
+        chapter_title_record = next(
+            (record for record in title_records if record.get("level") == 2),
+            None,
+        )
 
         caption = overlays_dir / f"{sid}_caption.png"
         make_caption_png(item["narration"], caption)
@@ -818,7 +732,13 @@ def render_release(project_value: str | Path, release_id: str | None = None) -> 
                 "annotations": annotation_records,
                 "reframes": reframe_records,
                 "cursor": cursor_record,
-                "chapter_title_asset": title_png,
+                "title_overlays": title_records,
+                "chapter_title_asset": (
+                    chapter_title_record.get("asset") if chapter_title_record else None
+                ),
+                "chapter_title_anchor": (
+                    chapter_title_record.get("anchor") if chapter_title_record else None
+                ),
                 "caption_asset": str(caption),
                 "capture_windows": _capture_windows(take, duration),
             }
@@ -834,7 +754,7 @@ def render_release(project_value: str | Path, release_id: str | None = None) -> 
         pad_wav_exact(
             Path(voice["wav"]),
             padded,
-            lead_seconds=tokens["audio"]["pre_pad_seconds"],
+            lead_seconds=float(voice.get("lead_seconds", tokens["audio"]["pre_pad_seconds"])),
             total_seconds=duration,
             sample_rate=sample_rate,
             channels=channels,
@@ -918,6 +838,11 @@ def render_release(project_value: str | Path, release_id: str | None = None) -> 
         "voice_manifest": str(voice_manifest_path),
         "voice_manifest_sha256": sha256_file(voice_manifest_path),
         "voice_overrides_sha256": voice_overrides_hash(project),
+        "voice_mapping_sha256": (
+            sha256_file(Path(project["_root"]) / ".demo-video" / "voice_mapping.json")
+            if (Path(project["_root"]) / ".demo-video" / "voice_mapping.json").is_file()
+            else None
+        ),
         "total_frames": timeline["total_frames"],
         "total_seconds": timeline["total_seconds"],
         "clean_segments_dir": str(clean_segments_dir),

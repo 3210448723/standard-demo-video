@@ -2,7 +2,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from .common import ASSETS, DVError, SKILL_ROOT, load_tokens, read_json, sha256_file
+from .common import (
+    ASSETS,
+    DVError,
+    SKILL_ROOT,
+    load_master_style,
+    load_tokens,
+    read_json,
+    sha256_file,
+    style_hash,
+)
 
 
 CONTRACT_SCHEMA = 1
@@ -86,6 +95,15 @@ COMMAND_SPECS: list[dict[str, Any]] = [
         "conditional": True,
     },
     {
+        "name": "prepare-jianying-voice",
+        "summary": "采集剪映导出的终版音色，自动匹配各段，审阅后批量写入配音覆盖",
+        "stage": "audio",
+        "requires_project": True,
+        "project_locked": True,
+        "writes_state": True,
+        "conditional": True,
+    },
+    {
         "name": "render",
         "summary": "合成成片、字幕、完整 WAV 与分轨资源，记录产物哈希",
         "stage": "render",
@@ -114,7 +132,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "native-voice-confirm",
-        "summary": "记录用户已在剪映中替换并保存指定音色（仅 final_voice=jianying）",
+        "summary": "记录用户已在剪映替换音色、手动对齐音视频字幕（仅 jianying）",
         "stage": "audio",
         "requires_project": True,
         "project_locked": True,
@@ -141,7 +159,7 @@ COMMAND_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "presets",
-        "summary": "生成或安装 T1/T2/T3 剪映文本预设（安装前备份同名文件）",
+        "summary": "仅生成随 Skill 分发的 T1/H1/T2/H3/T3 母版样式资产，不写入或覆盖剪映预设",
         "stage": "utility",
         "requires_project": False,
         "project_locked": False,
@@ -204,8 +222,8 @@ FIXED_FLOW: list[dict[str, Any]] = [
     {
         "order": 7,
         "step": "voice",
-        "commands": ["voice"],
-        "gate": "每段 WAV 非静音且哈希/文本匹配；剪映音色项目先作为可替换 A1",
+        "commands": ["voice", "prepare-jianying-voice"],
+        "gate": "每段 WAV 非静音且哈希/文本匹配；剪映音色项目先作为可替换 A1，采集匹配后审阅写入覆盖",
     },
     {
         "order": 8,
@@ -229,7 +247,7 @@ FIXED_FLOW: list[dict[str, Any]] = [
         "order": 11,
         "step": "human_review",
         "commands": [],
-        "gate": "人工冷启动/静音/原速与边界通看，并在目标版本剪映中实际打开、播放、检查六轨、保存",
+        "gate": "人工冷启动/静音/原速与边界通看，剪映中打开播放、手动对齐音视频字幕并保存",
     },
     {
         "order": 12,
@@ -246,19 +264,19 @@ CONDITIONAL_FLOWS: list[dict[str, Any]] = [
         "note": "仅生成/安装本机 OBS 工程；真实启动、预览、试录与正式 take 是人工实机门控。",
     },
     {
-        "when": "首次安装剪映标准文本预设或更换机器/剪映版本时",
+        "when": "需要导出或核对随 Skill 分发的 T1/H1/T2/H3/T3 文本预设资产时",
         "commands": ["presets"],
-        "note": "先安装内置 Noto Sans CJK 字体，再写入 T1/T2/T3 预设并重启剪映。",
+        "note": "草稿直接写入锁定母版样式；用户母版草稿与原生预设只读，dv presets --install 会被门控拒绝。",
     },
     {
         "when": "final_voice=jianying 且用户选择剪映导出的 WAV 回传",
-        "commands": ["import-voice", "voice", "render", "draft", "verify"],
+        "commands": ["voice", "prepare-jianying-voice", "render", "draft", "verify"],
         "note": "不能用旧台词或静默音频复用；只要还有 Windows TTS 段，程序化成片仍标记为预览。",
     },
     {
         "when": "final_voice=jianying 且用户选择在剪映中手动替换 A1",
         "commands": ["native-voice-confirm", "verify"],
-        "note": "确认绑定当前 release/render/draft/manifest 哈希；程序化 MP4 仍为默认 TTS 预览，终版从剪映导出并禁用 T3。",
+        "note": "确认替换、保存与手动对齐音视频字幕；程序化 MP4 仅作参考，终版从剪映导出并禁用 T3。",
     },
     {
         "when": "任意阶段排障或审计",
@@ -303,7 +321,8 @@ REDLINES: list[dict[str, str]] = [
     },
     {
         "id": "no_jianying_gui_or_bypass",
-        "text": "Skill 不操作剪映 GUI，不绕过会员/授权，不改写剪映加密草稿正文，不写根索引；剪映实机打开、播放、保存是人工门控。",
+        "text": "Skill 不操作剪映 GUI，不绕过会员/授权，不改写加密草稿正文，不写根索引；"
+        "剪映打开、播放、手动对齐音视频字幕、保存是人工门控。",
     },
     {
         "id": "no_zip",
@@ -311,7 +330,8 @@ REDLINES: list[dict[str, str]] = [
     },
     {
         "id": "manual_gates",
-        "text": "人工审批、人工通看、剪映实机打开保存和最终批准不能由自动验收或外部工具替代。",
+        "text": "人工审批、人工通看、剪映打开播放、手动对齐音视频字幕、保存与最终批准"
+        "不能由自动验收或外部工具替代。",
     },
     {
         "id": "external_tools_isolated",
@@ -320,6 +340,14 @@ REDLINES: list[dict[str, str]] = [
     {
         "id": "revision_isolation",
         "text": "冻结后修改项目书、样式、适配器脚本或素材必须重新审阅并新建版本，旧版本和旧 take 不得被悄悄污染。",
+    },
+    {
+        "id": "master_style_readonly",
+        "text": "T1/H1/T2/H3/T3 以锁定母版快照为唯一基准；一/二/三级标题各有固定锚点，用户母版草稿和原生剪映预设只读，不覆盖、不重装；草稿 JSON 与程序化预览必须同时通过母版视觉基准校验。",
+    },
+    {
+        "id": "reframe_opt_in",
+        "text": "全屏再取景默认关闭，仅项目显式声明 reframe_enabled: true 时允许；倍率 1.1–1.25、单次最多 4 秒、每段最多 1 个、覆盖不超过 25% 段，必须保留上下文，禁止输入框/登录框等首屏区域批量再取景。",
     },
 ]
 
@@ -382,6 +410,14 @@ def _environment_requirements(tokens: dict[str, Any]) -> list[dict[str, Any]]:
             "missing_action": "安装官方 Chrome/Edge，或设置 DV_CHROME 指向浏览器可执行文件。",
         },
         {
+            "id": "https_spki_pin",
+            "item": "可选：精确 origin 的 TLS 叶证书 SPKI 固定校验",
+            "required_for": "仅当目标开发环境证书链不受系统信任，且用户显式批准该 origin 的公钥指纹时",
+            "threshold": "environment.tls_spki_sha256 使用 ${ENV:NAME} 引用 32 字节 SHA-256 Base64 指纹；仅对该确切 https:// origin 生效，预检与录制前都复核指纹及有效期",
+            "env": [],
+            "missing_action": "默认保持严格 HTTPS 校验；不要设置全局忽略证书错误。需要固定开发环境时，在本地 .env 写入叶证书 SPKI 指纹并在项目书引用。",
+        },
+        {
             "id": "obs",
             "item": "OBS Studio",
             "required_for": "capture_route=obs 的人工显示器录制",
@@ -399,10 +435,10 @@ def _environment_requirements(tokens: dict[str, Any]) -> list[dict[str, Any]]:
         },
         {
             "id": "fonts",
-            "item": "Noto Sans CJK SC 字体",
-            "required_for": "字幕、章节标题、审校备注与剪映文本预设",
-            "threshold": "随 Skill 提供的 Regular/Bold OTF，并安装到当前用户字体目录供剪映使用",
-            "missing_action": "恢复完整 Skill 的 assets/fonts，并运行 scripts/install_font.ps1；重启剪映。",
+            "item": "母版系统字体",
+            "required_for": "母版 T1/H1/T2/H3/T3 文本样式与程序化审片预览",
+            "threshold": "剪映系统字体 zh-hans.ttf 或 Windows 微软雅黑可用；不得静默回退 Noto",
+            "missing_action": "安装剪映专业版或 Windows 中文字体（微软雅黑）；草稿与程序化预览统一沿用母版系统字体。",
         },
         {
             "id": "windows_tts",
@@ -414,10 +450,10 @@ def _environment_requirements(tokens: dict[str, Any]) -> list[dict[str, Any]]:
         },
         {
             "id": "jianying_presets",
-            "item": "T1/T2/T3 剪映文本预设",
-            "required_for": "统一剪映界面中的文本样式（非阻断，草稿可先生成）",
-            "threshold": "Text_V2 下 T1_主字幕 / T2_章节标题 / T3_审校备注，字体为 Noto Sans CJK SC",
-            "missing_action": "先安装字体，再运行 dv presets --install，并重启剪映。",
+            "item": "T1/H1/T2/H3/T3 剪映文本预设",
+            "required_for": "剪映界面中的统一样式（非阻断；用户母版和原生预设始终只读）",
+            "threshold": "T1 主字幕 6 号靠下且文本框垂直居中 50%；H1 一级标题 9 号顶部居中锚点 (960,30)；T2 二级标题 7 号左上锚点 (22,93)；H3 三级标题 6 号左上锚点 (48,188)；T3 审校仅备注",
+            "missing_action": "草稿自带锁定母版样式，无需安装；母版草稿和原生预设只读，dv presets --install 已禁用。",
         },
     ]
 
@@ -526,10 +562,12 @@ def _external_summary(catalog: dict[str, Any]) -> dict[str, Any]:
 
 def build_contract() -> dict[str, Any]:
     tokens = load_tokens()
+    master = load_master_style()
     catalog = load_external_catalog()
     external = _external_summary(catalog)
     verification = tokens.get("verification", {})
     style_path = ASSETS / "styles" / "tokens.json"
+    master_style_path = ASSETS / "styles" / "jianying-master.json"
     return {
         "schema": CONTRACT_SCHEMA,
         "contract_version": CONTRACT_VERSION,
@@ -541,6 +579,7 @@ def build_contract() -> dict[str, Any]:
             "source_of_truth": [
                 "scripts/dvlib/contract.py",
                 "assets/styles/tokens.json",
+                "assets/styles/jianying-master.json",
                 "assets/research/external-skills.json",
                 "requirements.txt",
                 "scripts/dvlib/config.py",
@@ -548,11 +587,15 @@ def build_contract() -> dict[str, Any]:
             ],
             "verified_by": "tests/test_core.py::ContractTests",
             "note": (
-                "本契约由运行时代码、tokens.json、外部 Skill 登记表和 requirements.txt 生成，"
+                "本契约由运行时代码、tokens.json、jianying-master.json、外部 Skill 登记表和 requirements.txt 生成，"
                 "并由测试校验命令覆盖、固定流程与阈值；不要只手改文档副本。"
             ),
             "style_path": str(style_path.relative_to(SKILL_ROOT)).replace("\\", "/"),
             "style_sha256": sha256_file(style_path),
+            "master_style_path": str(master_style_path.relative_to(SKILL_ROOT)).replace("\\", "/"),
+            "master_style_sha256": sha256_file(master_style_path),
+            "master_style_profile": master["profile"],
+            "combined_style_hash": style_hash(),
         },
         "fixed_flow": FIXED_FLOW,
         "conditional_flows": CONDITIONAL_FLOWS,

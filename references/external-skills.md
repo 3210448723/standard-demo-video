@@ -115,7 +115,7 @@
 ## 许可与当前打包状态
 
 - 本 Skill **当前没有打包**上述任何外部 Skill 仓库的源码或资产；只借鉴流程、契约与审片思想，核心实现围绕本机 Windows、Chrome、OBS、Windows TTS 与剪映草稿约束维护。
-- 当前随 Skill 分发的第三方组件只有 Noto Sans CJK 字体（OFL 1.1）、FFmpeg essentials（GPL v3）与 vendored 草稿库（Apache-2.0），详见 `assets/THIRD_PARTY.md`。
+- 当前随 Skill 分发的第三方组件只有 Noto Sans CJK 参考字体（OFL 1.1，非母版默认字体）、FFmpeg essentials（GPL v3）与 vendored 草稿库（Apache-2.0），详见 `assets/THIRD_PARTY.md`。
 - 若未来打包 MIT/Apache-2.0 代码，必须同步更新 `assets/THIRD_PARTY.md`、保留许可证与署名，并重新跑安全、依赖、Windows 实机与端到端验证。
 
 ## 维护与继续调研

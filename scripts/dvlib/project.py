@@ -18,6 +18,7 @@ from .common import (
     load_project,
     load_state,
     load_tokens,
+    require_master_font,
     now_utc,
     print_json,
     project_path,
@@ -26,9 +27,11 @@ from .common import (
     save_state,
     sha256_file,
     stable_hash,
+    style_hash,
     write_bytes_atomic,
     write_json,
 )
+from .master_style import heading_kind, master_consistency_errors
 
 
 CAPTURE_ROUTES = {"auto", "browser", "obs", "manual"}
@@ -66,9 +69,8 @@ def _project_file(project: dict[str, Any], raw: str | Path) -> Path:
 
 
 def _measure_text_width(text: str, *, bold: bool, pixel_size: int) -> float:
-    tokens = load_tokens()
-    font_file = ASSETS / "fonts" / tokens["font"]["bold" if bold else "regular"]
-    font = ImageFont.truetype(str(font_file), pixel_size)
+    del bold  # Master snapshot uses the single system CJK face; never silently switch to Noto.
+    font = ImageFont.truetype(str(require_master_font()), pixel_size)
     bbox = ImageDraw.Draw(Image.new("RGB", (1, 1))).textbbox((0, 0), text, font=font)
     return float(bbox[2] - bbox[0])
 
@@ -313,6 +315,66 @@ def text_units(text: str) -> float:
     return units
 
 
+def resolve_titles(project: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return explicit T2 titles, or the default single level-2 opening title.
+
+    Each title is attached to one segment and starts at that segment's first
+    frame. Keeping titles sequential on T2 avoids overlapping text clips and
+    lets H1/H2/H3 appear where the author explicitly places them instead of
+    auto-generating a chapter heading for every chapter.
+    """
+    tokens = load_tokens()
+    duration_frames = int(tokens["headings"]["duration_frames"])
+    raw = project.get("titles")
+    if raw is None:
+        chapters = project.get("chapters") or []
+        if not chapters or not isinstance(chapters[0], dict):
+            return []
+        chapter = chapters[0]
+        cid = str(chapter.get("id") or "").strip()
+        title = str(chapter.get("title") or "").strip()
+        if not cid or not title:
+            return []
+        chapter_segments = chapter.get("segments") or []
+        if not chapter_segments or not isinstance(chapter_segments[0], dict):
+            return []
+        first_segment_id = str(chapter_segments[0].get("id") or "").strip()
+        if not first_segment_id:
+            return []
+        return [
+            {
+                "level": 2,
+                "kind": "chapter",
+                "role": "chapter",
+                "text": f"{cid}  {title}",
+                "segment_id": first_segment_id,
+                "duration_frames": duration_frames,
+            }
+        ]
+    result: list[dict[str, Any]] = []
+    if not isinstance(raw, list):
+        return result
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        level = item.get("level")
+        if isinstance(level, bool) or not isinstance(level, int) or level not in {1, 2, 3}:
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        kind = heading_kind(level)
+        result.append({
+            "level": level,
+            "kind": kind,
+            "role": kind,
+            "text": text,
+            "segment_id": str(item.get("segment_id") or "").strip(),
+            "duration_frames": duration_frames,
+        })
+    return result
+
+
 def wrapped_lines(text: str, max_units: float) -> list[str]:
     """Width-aware wrapping that keeps punctuation with the preceding token."""
     lines: list[str] = []
@@ -344,9 +406,13 @@ def validate_project(project: dict[str, Any], *, require_approved: bool = False)
     errors: list[str] = []
     tokens = load_tokens()
     allowed_themes = set(tokens["delivery"]["allowed_themes"])
+    errors.extend(master_consistency_errors())
 
     if project.get("schema") != 1:
         errors.append("schema 必须为 1")
+    if "reframe_enabled" in project and not isinstance(project.get("reframe_enabled"), bool):
+        errors.append("reframe_enabled 必须是布尔值；再取景默认关闭")
+    reframe_enabled = project.get("reframe_enabled") is True
     for key in ("title", "delivery_name"):
         if not isinstance(project.get(key), str) or not project[key].strip():
             errors.append(f"{key} 必须是非空字符串")
@@ -393,6 +459,10 @@ def validate_project(project: dict[str, Any], *, require_approved: bool = False)
             errors.append("environment.app_ready_text 必须是非空字符串或 null")
     if "auth_expected" in env and not isinstance(env.get("auth_expected"), bool):
         errors.append("environment.auth_expected 必须是布尔值")
+    if env.get("tls_spki_sha256") is not None:
+        from .tls_pin import validate_spki_config
+
+        errors.extend(validate_spki_config(env.get("tls_spki_sha256"), app_url))
     forbidden = env.get("forbidden_text", [])
     if not isinstance(forbidden, list) or not all(isinstance(x, str) and x.strip() for x in forbidden):
         errors.append("environment.forbidden_text 必须是字符串列表")
@@ -410,6 +480,11 @@ def validate_project(project: dict[str, Any], *, require_approved: bool = False)
         errors.append("voice.provider 当前必须是 windows")
     if voice.get("final_voice") not in FINAL_VOICES:
         errors.append("voice.final_voice 必须是 windows 或 jianying")
+    if voice.get("final_voice") == "jianying":
+        fv_name = voice.get("final_voice_name")
+        if fv_name is not None:
+            if not isinstance(fv_name, str) or not fv_name.strip():
+                errors.append("voice.final_voice_name 必须是削非空字符串（当 final_voice=jianying 时建议填写，如“新闻女声”）")
     rate = voice.get("rate", 0)
     if not isinstance(rate, int) or not -10 <= rate <= 10:
         errors.append("voice.rate 必须是 -10 到 10 的整数")
@@ -602,6 +677,41 @@ def validate_project(project: dict[str, Any], *, require_approved: bool = False)
                 reframes = []
             if len(reframes) > tokens["reframe"]["max_per_segment"]:
                 errors.append(f"{label} 再取景超过每段上限 {tokens['reframe']['max_per_segment']}")
+            if reframes:
+                if not reframe_enabled:
+                    errors.append(
+                        f"{label} 使用了再取景，但项目未显式设置 reframe_enabled: true；"
+                        "再取景默认关闭，须经审批显式开启"
+                    )
+                target_type = str(seg.get("reframe_target_type") or "").strip().lower()
+                forbidden = set(tokens["reframe"]["forbidden_target_types"])
+                allowed = set(tokens["reframe"]["allowed_target_types"])
+                if not target_type:
+                    errors.append(f"{label} 启用再取景时必须填写 reframe_target_type")
+                elif target_type in forbidden or target_type not in allowed:
+                    errors.append(
+                        f"{label}.reframe_target_type 不允许为 {target_type!r}；"
+                        f"允许值为 {sorted(allowed)}，输入框/登录框等禁止全屏再取景"
+                    )
+                context_rect = seg.get("reframe_context_rect")
+                if tokens["reframe"].get("require_context_rect", True) and not (
+                    isinstance(context_rect, list)
+                    and len(context_rect) == 4
+                    and all(isinstance(v, (int, float)) for v in context_rect)
+                ):
+                    errors.append(
+                        f"{label}.reframe_context_rect 必须是 [x,y,w,h]，用于校验标题或表头仍留在画面内"
+                    )
+                elif (
+                    isinstance(context_rect, list)
+                    and len(context_rect) == 4
+                    and all(isinstance(v, (int, float)) for v in context_rect)
+                ):
+                    cx, cy, cw, ch = (float(v) for v in context_rect)
+                    if cw <= 0 or ch <= 0 or cx < 0 or cy < 0 or cx + cw > 1920 or cy + ch > 1080:
+                        errors.append(f"{label}.reframe_context_rect 超出 1920×1080")
+            else:
+                context_rect = None
             reframe_ranges: list[tuple[float, float]] = []
             for ri, reframe in enumerate(reframes, 1):
                 if not isinstance(reframe, dict):
@@ -630,6 +740,38 @@ def validate_project(project: dict[str, Any], *, require_approved: bool = False)
                     errors.append(
                         f"{label}.reframes[{ri}].duration_seconds 不得小于 {tokens['reframe']['minimum_duration_seconds']} 秒"
                     )
+                elif duration > float(tokens["reframe"]["maximum_duration_seconds"]):
+                    errors.append(
+                        f"{label}.reframes[{ri}].duration_seconds 不得超过 "
+                        f"{tokens['reframe']['maximum_duration_seconds']} 秒"
+                    )
+                if (
+                    isinstance(center, list)
+                    and len(center) == 2
+                    and all(isinstance(v, (int, float)) for v in center)
+                    and isinstance(scale, (int, float))
+                    and float(scale) > 0
+                    and isinstance(context_rect, list)
+                    and len(context_rect) == 4
+                ):
+                    canvas_w = int(tokens["canvas"]["width"])
+                    canvas_h = int(tokens["canvas"]["height"])
+                    crop_w = max(2, min(canvas_w, int(round((canvas_w / float(scale)) / 2.0)) * 2))
+                    crop_h = max(2, min(canvas_h, int(round((canvas_h / float(scale)) / 2.0)) * 2))
+                    crop_x = max(0, min(canvas_w - crop_w, int(round(float(center[0]) - crop_w / 2.0))))
+                    crop_y = max(0, min(canvas_h - crop_h, int(round(float(center[1]) - crop_h / 2.0))))
+                    cx, cy, cw, ch = (float(v) for v in context_rect)
+                    if not (
+                        cx >= crop_x
+                        and cy >= crop_y
+                        and cx + cw <= crop_x + crop_w
+                        and cy + ch <= crop_y + crop_h
+                    ):
+                        errors.append(
+                            f"{label}.reframes[{ri}] 会把必要上下文裁出画面；"
+                            f"裁切区域为 [{crop_x},{crop_y},{crop_w},{crop_h}]，"
+                            f"必须完整包含 reframe_context_rect={context_rect}"
+                        )
                 if isinstance(start, (int, float)) and isinstance(duration, (int, float)) and start >= 0 and duration > 0:
                     reframe_ranges.append((float(start), float(start + duration)))
             for first in range(len(reframe_ranges)):
@@ -683,6 +825,90 @@ def validate_project(project: dict[str, Any], *, require_approved: bool = False)
                 errors.append(f"{label}.allow_variation 必须是字符串列表")
             if "optional" in seg and not isinstance(seg["optional"], bool):
                 errors.append(f"{label}.optional 必须是布尔值")
+
+    segment_ids = {
+        str(segment.get("id") or "")
+        for segment in segments
+        if str(segment.get("id") or "")
+    }
+    raw_titles = project.get("titles")
+    if raw_titles is not None:
+        if not isinstance(raw_titles, list) or not raw_titles:
+            errors.append("titles 必须是非空列表；省略时沿用首个章节作为片头二级标题")
+        else:
+            used_title_segments: dict[str, int] = {}
+            for ti, item in enumerate(raw_titles, 1):
+                label = f"titles[{ti}]"
+                if not isinstance(item, dict):
+                    errors.append(f"{label} 必须是映射")
+                    continue
+                unknown = sorted(set(item) - {"level", "text", "segment_id"})
+                if unknown:
+                    errors.append(f"{label} 含未知字段：{', '.join(unknown)}")
+                level = item.get("level")
+                if (
+                    isinstance(level, bool)
+                    or not isinstance(level, int)
+                    or level not in {1, 2, 3}
+                ):
+                    errors.append(f"{label}.level 必须是 1、2 或 3")
+                    continue
+                text = item.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    errors.append(f"{label}.text 必须是非空字符串")
+                    continue
+                if "\n" in text or "\r" in text:
+                    errors.append(f"{label}.text 必须是单行标题，不得换行")
+                    continue
+                text = text.strip()
+                if level == 2:
+                    chapter_pattern = (
+                        rf"{tokens['delivery']['chapter_id_pattern'].strip('^$')}  \S.*"
+                    )
+                    if not re.fullmatch(chapter_pattern, text):
+                        errors.append(
+                            f"{label}.text 二级标题必须采用“<章>.<节>  标题”格式，"
+                            "例如“3.1  发起调度”"
+                        )
+                kind = heading_kind(level)
+                palette = tokens[kind]
+                max_width = int(palette["max_width"]) - int(palette["padding_x"]) * 2
+                try:
+                    width = _measure_text_width(
+                        text,
+                        bold=False,
+                        pixel_size=int(palette["pixel_size"]),
+                    )
+                    if width > max_width + 0.5:
+                        errors.append(
+                            f"{label}.text 实际字宽 {width:.1f}px 超过 {level} 级标题可用宽度 {max_width}px"
+                        )
+                except Exception as exc:
+                    errors.append(f"{label} 无法校验标题字宽：{exc}")
+                seg_id = item.get("segment_id")
+                if not isinstance(seg_id, str) or not seg_id.strip():
+                    errors.append(f"{label}.segment_id 必须是已存在的 segment id")
+                elif seg_id.strip() not in segment_ids:
+                    errors.append(f"{label}.segment_id 指向不存在的 segment：{seg_id!r}")
+                else:
+                    seg_id = seg_id.strip()
+                    if seg_id in used_title_segments:
+                        errors.append(
+                            f"{label}.segment_id 与 titles[{used_title_segments[seg_id]}] 重复："
+                            "同一段起点最多承载一个标题，避免 T2 片段重叠"
+                        )
+                    else:
+                        used_title_segments[seg_id] = ti
+
+    reframed_count = sum(
+        1 for segment in segments if isinstance(segment.get("reframes"), list) and segment.get("reframes")
+    )
+    max_ratio = float(tokens["reframe"].get("max_project_segment_ratio", 0.25))
+    if segments and reframed_count / len(segments) > max_ratio + 1e-9:
+        errors.append(
+            f"再取景覆盖 {reframed_count}/{len(segments)} 段，超过项目比例上限 {max_ratio:.0%}；"
+            "拒绝批量全屏再取景，请改回原尺寸 V1 并优先使用重点框"
+        )
 
     coverage = project.get("coverage", [])
     if not isinstance(coverage, list):
@@ -780,7 +1006,7 @@ def freeze_project(project_value: str | Path, approved_by: str) -> dict[str, Any
             "approved_by": approved_by.strip(),
             "project_hash": project_hash,
             "project_snapshot": "project.snapshot.json",
-            "style_hash": sha256_file(ASSETS / "styles" / "tokens.json"),
+            "style_hash": style_hash(),
             "dependency_hashes": release_dependency_hashes(project),
         }
         write_json(target / "contract.json", contract)
@@ -811,7 +1037,7 @@ def get_release(project_value: str | Path, release_id: str | None = None) -> tup
             "project.yaml 在冻结后发生了变化。请先重新审阅并 freeze 新版本；"
             "旧版本仍保留在 releases 中，不能被新改动悄悄污染。"
         )
-    if sha256_file(ASSETS / "styles" / "tokens.json") != contract["style_hash"]:
+    if style_hash() != contract["style_hash"]:
         raise GateError(
             "Skill 样式参数在冻结后发生变化。为保证版本可复现，请新建发布版本后再制作。"
         )
@@ -876,9 +1102,10 @@ def render_fingerprint(project: dict[str, Any], segment: dict[str, Any], voice_m
                 chapter = candidate
                 break
     payload = {
-        "style_hash": sha256_file(ASSETS / "styles" / "tokens.json"),
+        "style_hash": style_hash(),
         "chapter_id": chapter.get("id"),
         "chapter_title": chapter.get("title"),
+        "titles": resolve_titles(project),
         "narration": segment.get("narration"),
         "annotations": segment.get("annotations", []),
         "reframes": segment.get("reframes", []),

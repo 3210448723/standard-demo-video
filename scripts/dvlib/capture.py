@@ -41,6 +41,7 @@ from .project import (
     get_release,
     resolve_session_config,
 )
+from .tls_pin import browser_launch_args, ensure_pinned_origin
 
 
 SECRET_PREFIX = "${ENV:"
@@ -173,6 +174,7 @@ def _run_browser_steps(project: dict[str, Any], segment: dict[str, Any], take_di
     current_action = "launch"
 
     with sync_playwright() as pw:
+        pinned_args = browser_launch_args(project)
         launch_kwargs = {
             "headless": True,
             "executable_path": str(chrome),
@@ -184,6 +186,7 @@ def _run_browser_steps(project: dict[str, Any], segment: dict[str, Any], take_di
                 "--disable-session-crashed-bubble",
                 "--force-device-scale-factor=1",
                 "--disable-features=Translate,MediaRouter",
+                *pinned_args,
             ],
         }
         context_kwargs: dict[str, Any] = {
@@ -209,6 +212,7 @@ def _run_browser_steps(project: dict[str, Any], segment: dict[str, Any], take_di
                     if not url:
                         raise GateError("goto 步骤没有 url，项目也未填写 environment.app_url")
                     response = page.goto(str(url), wait_until=step.get("wait_until", "domcontentloaded"))
+                    ensure_pinned_origin(project, page.url)
                     if response is not None and response.status >= 500:
                         raise TransientInfraError(f"第 {index} 步打开页面返回 HTTP {response.status}")
                     if response is not None and response.status == 429:

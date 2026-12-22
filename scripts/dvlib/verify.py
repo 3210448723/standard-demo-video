@@ -10,7 +10,6 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .capture import _take_media_intact
 from .common import (
-    ASSETS,
     DVError,
     GateError,
     inside,
@@ -19,11 +18,13 @@ from .common import (
     load_tokens,
     now_utc,
     read_json,
+    require_master_font,
     save_state,
     sha256_file,
     write_json,
 )
 from .draft import verify_draft_structure
+from .master_style import verify_heading_png_anchor
 from .media import (
     black_intervals,
     decode_check,
@@ -40,6 +41,45 @@ from .media import (
 )
 from .narrator import voice_overrides_hash
 from .project import capture_fingerprint, get_release, render_fingerprint
+
+
+def _timeline_title_entries(timeline: dict[str, Any], tokens: dict[str, Any]) -> list[dict[str, Any]]:
+    """Flatten configured heading entries, including legacy single-H2 timelines."""
+    default_frames = int(tokens["headings"]["duration_frames"])
+    entries: list[dict[str, Any]] = []
+    for row in timeline.get("segments") or []:
+        raw_titles = row.get("titles")
+        if isinstance(raw_titles, list) and raw_titles:
+            for item in raw_titles:
+                if not isinstance(item, dict):
+                    continue
+                level = int(item.get("level") or 2)
+                kind = str(item.get("kind") or item.get("role") or {1: "heading_1", 2: "chapter", 3: "heading_3"}.get(level, "chapter"))
+                entries.append({
+                    **item,
+                    "level": level,
+                    "kind": kind,
+                    "role": kind,
+                    "segment_id": row.get("id"),
+                    "start_seconds": float(row.get("start_seconds", 0.0))
+                    + float(item.get("start_frame", 0)) / float(tokens["canvas"]["fps"]),
+                    "duration_frames": int(item.get("duration_frames", default_frames)),
+                })
+        elif row.get("opening_title") and row.get("chapter_title"):
+            entries.append({
+                "level": 2,
+                "kind": "chapter",
+                "role": "chapter",
+                "text": str(row.get("chapter_title") or ""),
+                "segment_id": row.get("id"),
+                "start_seconds": float(row.get("start_seconds", 0.0)),
+                "duration_frames": int(row.get("title_frames", default_frames)),
+            })
+    return entries
+
+
+def _timeline_title_count(timeline: dict[str, Any], tokens: dict[str, Any]) -> int:
+    return len(_timeline_title_entries(timeline, tokens))
 
 
 def _loudness(path: Path) -> dict[str, Any]:
@@ -76,6 +116,7 @@ def _voice_confirmation_valid(
         and confirmation.get("render_dir") == str(render_dir)
         and confirmation.get("draft_dir") == str(draft_dir)
         and confirmation.get("draft_manifest_sha256") == sha256_file(draft_manifest_path)
+        and confirmation.get("alignment_confirmed") is True
     )
 
 
@@ -118,8 +159,7 @@ def _build_contact_sheet(
     label_h = 42
     canvas = Image.new("RGB", (cols * cell_w, rows * (cell_h + label_h)), (20, 27, 41))
     draw = ImageDraw.Draw(canvas)
-    font_path = ASSETS / "fonts" / tokens["font"]["regular"]
-    font = ImageFont.truetype(str(font_path), 20)
+    font = ImageFont.truetype(str(require_master_font()), 20)
     for i, item in enumerate(extracted):
         row, col = divmod(i, cols)
         x = col * cell_w
@@ -180,7 +220,7 @@ def _sample_frames(
         duration = float(item["duration_seconds"])
         # Sample from the complete cut so every timestamp is in one continuous timeline.
         video = str(render_meta["output_mp4"])
-        if item.get("chapter_first"):
+        if item.get("titles") or item.get("opening_title"):
             add_candidate(
                 sid,
                 start + min(0.8, max(0.1, duration * 0.12)),
@@ -566,6 +606,172 @@ def verify_release(project_value: str | Path, release_id: str | None = None) -> 
             "total_frames": timeline.get("total_frames"),
             "sum_segment_frames": frame_sum,
             "total_seconds": timeline.get("total_seconds"),
+        },
+    )
+    expected_title_entries = _timeline_title_entries(timeline, tokens)
+    title_frames_default = int(tokens["headings"]["duration_frames"])
+    title_seconds = float(title_frames_default) / float(tokens["canvas"]["fps"])
+    max_heading_level = int(tokens["headings"]["max_level"])
+    title_segments = [
+        row for row in timeline_segments if row.get("titles") or row.get("opening_title")
+    ]
+    title_schedule_errors: list[str] = []
+    title_levels = [int(entry.get("level", 0)) for entry in expected_title_entries]
+    if not expected_title_entries:
+        title_schedule_errors.append("冻结时间线没有任何标题（T2）")
+    if any(level < 1 or level > max_heading_level for level in title_levels):
+        title_schedule_errors.append(
+            f"标题级别必须为 1 到 {max_heading_level}，实际为 {title_levels}"
+        )
+    expected_by_segment: dict[str, list[dict[str, Any]]] = {}
+    for entry in expected_title_entries:
+        expected_by_segment.setdefault(str(entry.get("segment_id") or ""), []).append(entry)
+    render_rows_by_id = {
+        str(row.get("id")): row
+        for row in render_meta.get("segments", [])
+        if isinstance(row, dict)
+    }
+    title_overlay_summary: list[dict[str, Any]] = []
+    for row in timeline_segments:
+        sid = str(row.get("id") or "")
+        raw_titles = row.get("titles") or []
+        if len(raw_titles) > 1:
+            title_schedule_errors.append(f"{sid} 同时声明了多个标题，T2 会重叠")
+        for title_item in raw_titles:
+            if int(title_item.get("start_frame", -1)) != 0:
+                title_schedule_errors.append(f"{sid} 的标题必须从该段第 0 帧开始")
+            if int(title_item.get("duration_frames", -1)) != title_frames_default:
+                title_schedule_errors.append(
+                    f"{sid} 的标题时长必须固定为 {title_frames_default} 帧"
+                )
+        expected_for_segment = expected_by_segment.get(sid, [])
+        render_row = render_rows_by_id.get(sid) or {}
+        actual_overlays = [
+            overlay
+            for overlay in (render_row.get("overlays") or [])
+            if isinstance(overlay, dict) and overlay.get("type") in {"heading", "chapter"}
+        ]
+        if len(actual_overlays) != len(expected_for_segment):
+            title_schedule_errors.append(
+                f"{sid} 渲染标题叠加层应为 {len(expected_for_segment)} 个，"
+                f"实际为 {len(actual_overlays)} 个"
+            )
+        for overlay, entry in zip(actual_overlays, expected_for_segment):
+            overlay_level = int(overlay.get("level") or 2)
+            if overlay_level != int(entry.get("level") or 0):
+                title_schedule_errors.append(
+                    f"{sid} 渲染标题级别应为 {entry.get('level')}，实际为 {overlay_level}"
+                )
+            if abs(float(overlay.get("start", -1))) > 1e-6:
+                title_schedule_errors.append(f"{sid} 的标题叠加层不是从片段第 0 秒开始")
+            if (
+                abs(float(overlay.get("end", -1)) - title_seconds) > 1e-3
+                or float(overlay.get("end", -1)) > float(row.get("duration_seconds", 0)) + 1e-3
+            ):
+                title_schedule_errors.append(
+                    f"{sid} 的标题叠加层应持续 {title_seconds:.3f}s 且不得超出片段"
+                )
+            title_overlay_summary.append(
+                {
+                    "segment_id": sid,
+                    "level": overlay_level,
+                    "start": float(row.get("start_seconds", 0.0)) + float(overlay.get("start", 0.0)),
+                    "end": float(row.get("start_seconds", 0.0)) + float(overlay.get("end", 0.0)),
+                }
+            )
+    intervals = sorted(
+        (
+            float(entry.get("start_seconds", 0.0)),
+            float(entry.get("start_seconds", 0.0))
+            + float(entry.get("duration_frames", 0)) / float(tokens["canvas"]["fps"]),
+        )
+        for entry in expected_title_entries
+    )
+    for previous, current in zip(intervals, intervals[1:]):
+        if current[0] < previous[1] - 1e-6:
+            title_schedule_errors.append(
+                f"T2 标题时段重叠：{previous} 与 {current}"
+            )
+    opening_schedule_ok = (
+        not title_schedule_errors
+        and len(title_overlay_summary) == len(expected_title_entries)
+        and len(title_segments) > 0
+    )
+    check(
+        "标题层级、固定时长与显示时段符合规定",
+        opening_schedule_ok,
+        {
+            "title_segments": [row.get("id") for row in title_segments],
+            "titles": expected_title_entries,
+            "expected_duration_seconds": title_seconds,
+            "title_overlays": title_overlay_summary,
+            "schedule_errors": title_schedule_errors,
+        },
+    )
+    rendered_title_records: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for row in render_meta.get("segments", []):
+        if not isinstance(row, dict):
+            continue
+        raw_records = row.get("title_overlays")
+        if isinstance(raw_records, list) and raw_records:
+            for record in raw_records:
+                if isinstance(record, dict):
+                    rendered_title_records.append((row, record))
+        elif row.get("chapter_title_asset"):
+            legacy_entry = next(
+                (
+                    entry
+                    for entry in expected_title_entries
+                    if entry.get("segment_id") == row.get("id")
+                    and int(entry.get("level", 0)) == 2
+                ),
+                None,
+            )
+            rendered_title_records.append((
+                row,
+                {
+                    "level": 2,
+                    "text": (
+                        legacy_entry.get("text")
+                        if legacy_entry
+                        else row.get("chapter_title")
+                    ),
+                    "asset": row.get("chapter_title_asset"),
+                    "anchor": row.get("chapter_title_anchor"),
+                },
+            ))
+    title_anchor_reports: list[dict[str, Any]] = []
+    matched_title_keys: set[tuple[str, int, str]] = set()
+    for row, record in rendered_title_records:
+        level = int(record.get("level") or 2)
+        text = str(record.get("text") or "")
+        asset = Path(str(record.get("asset") or ""))
+        report = verify_heading_png_anchor(text, level, asset)
+        report["segment_id"] = row.get("id")
+        report["text"] = text
+        stored_anchor = record.get("anchor")
+        if isinstance(stored_anchor, dict) and stored_anchor.get("ok") is not True:
+            report["ok"] = False
+            report.setdefault("errors", []).append("生成时记录的标题锚点报告未通过")
+        title_anchor_reports.append(report)
+        matched_title_keys.add((str(row.get("id") or ""), level, text))
+    expected_title_keys = {
+        (str(entry.get("segment_id") or ""), int(entry.get("level") or 0), str(entry.get("text") or ""))
+        for entry in expected_title_entries
+    }
+    check(
+        "各级标题贴合固定锚点",
+        bool(
+            rendered_title_records
+            and len(rendered_title_records) == len(expected_title_entries)
+            and len(title_anchor_reports) == len(expected_title_entries)
+            and all(report.get("ok") is True for report in title_anchor_reports)
+            and matched_title_keys == expected_title_keys
+        ),
+        {
+            "rendered_title_segments": [row.get("id") for row, _ in rendered_title_records],
+            "expected": expected_title_entries,
+            "reports": title_anchor_reports,
         },
     )
 
@@ -981,7 +1187,7 @@ def verify_release(project_value: str | Path, release_id: str | None = None) -> 
             fixed_counts = {
                 "V1": len(timeline["segments"]),
                 "T1": len(timeline["segments"]),
-                "T2": len({s["chapter_id"] for s in timeline["segments"]}),
+                "T2": _timeline_title_count(timeline, tokens),
                 "T3": sum(1 for s in timeline["segments"] if s.get("review_note")),
                 "A1": len(timeline["segments"]),
             }
@@ -1013,6 +1219,103 @@ def verify_release(project_value: str | Path, release_id: str | None = None) -> 
                     "minimum_v2": v2_min,
                     "reframe_assets_expected": reframe_total,
                     "track_names": track_names,
+                },
+            )
+            reframe_policy_errors: list[str] = []
+            min_scale = float(tokens["reframe"]["minimum_scale"])
+            max_scale = float(tokens["reframe"]["maximum_scale"])
+            max_duration = float(tokens["reframe"]["maximum_duration_seconds"])
+            project_segments = {
+                str(segment.get("id")): segment
+                for chapter in project.get("chapters", [])
+                for segment in chapter.get("segments", [])
+            }
+            if reframe_total > 0 and project.get("reframe_enabled") is not True:
+                reframe_policy_errors.append(
+                    "时间线包含再取景，但项目未显式设置 reframe_enabled: true"
+                )
+            reframed_segment_count = 0
+            for s in timeline["segments"]:
+                source_segment = project_segments.get(str(s["id"]), {})
+                if (source_segment.get("reframes") or []):
+                    reframed_segment_count += 1
+                for ri, row in enumerate((render_segments.get(s["id"]) or {}).get("reframes") or [], 1):
+                    scale = float(row.get("scale", 0))
+                    if scale > max_scale + 1e-9 or scale < min_scale - 1e-9:
+                        reframe_policy_errors.append(
+                            f"{s['id']} 再取景 {ri} 倍率 {row.get('scale')} 不在 "
+                            f"{min_scale} 到 {max_scale} 之间"
+                        )
+                    if float(row.get("duration_seconds", 0)) > max_duration + 1e-9:
+                        reframe_policy_errors.append(
+                            f"{s['id']} 再取景 {ri} 时长 {row.get('duration_seconds')} 超过 {max_duration}s"
+                        )
+                    target_type = str(source_segment.get("reframe_target_type") or "").lower()
+                    if (
+                        target_type in set(tokens["reframe"]["forbidden_target_types"])
+                        or target_type not in set(tokens["reframe"]["allowed_target_types"])
+                    ):
+                        reframe_policy_errors.append(
+                            f"{s['id']} 再取景 {ri} 的目标类型 {target_type!r} 被禁止或未批准"
+                        )
+                    context_rect = source_segment.get("reframe_context_rect")
+                    crop = row.get("crop") or {}
+                    if not (
+                        isinstance(context_rect, list)
+                        and len(context_rect) == 4
+                        and all(isinstance(v, (int, float)) for v in context_rect)
+                    ):
+                        reframe_policy_errors.append(
+                            f"{s['id']} 再取景 {ri} 缺少 reframe_context_rect"
+                        )
+                    elif not all(k in crop for k in ("x", "y", "width", "height")):
+                        reframe_policy_errors.append(
+                            f"{s['id']} 再取景 {ri} 的渲染记录缺少裁切区域"
+                        )
+                    else:
+                        cx, cy, cw, ch = (float(v) for v in context_rect)
+                        crop_x = float(crop["x"])
+                        crop_y = float(crop["y"])
+                        crop_w = float(crop["width"])
+                        crop_h = float(crop["height"])
+                        if not (
+                            cx >= crop_x
+                            and cy >= crop_y
+                            and cx + cw <= crop_x + crop_w
+                            and cy + ch <= crop_y + crop_h
+                        ):
+                            reframe_policy_errors.append(
+                                f"{s['id']} 再取景 {ri} 将必要上下文裁出画面"
+                            )
+                if s.get("reframes"):
+                    if float(s.get("duration_seconds", 0)) > 0 and any(
+                        float(r.get("start_seconds", 99)) <= 0.5
+                        and float(r.get("duration_seconds", 0)) >= float(s["duration_seconds"]) - 0.5
+                        for r in s["reframes"]
+                    ):
+                        reframe_policy_errors.append(
+                            f"{s['id']} 再取景从 0.5s 内开始并覆盖整段"
+                        )
+            max_ratio = float(tokens["reframe"].get("max_project_segment_ratio", 0.25))
+            if timeline["segments"] and reframed_segment_count / len(timeline["segments"]) > max_ratio + 1e-9:
+                reframe_policy_errors.append(
+                    f"再取景覆盖 {reframed_segment_count}/{len(timeline['segments'])} 段，超过项目比例上限 {max_ratio:.0%}"
+                )
+            if reframe_total == 0:
+                bad_v2_reframe = [
+                    row.get("resource")
+                    for row in v2_assets
+                    if row.get("kind") == "reframe" or "reframe" in Path(str(row.get("resource") or "")).name
+                ]
+                if bad_v2_reframe:
+                    reframe_policy_errors.append(f"时间线无再取景但 V2 含 reframe 素材：{bad_v2_reframe}")
+            check(
+                "再取景策略与上下文门控",
+                not reframe_policy_errors,
+                reframe_policy_errors or {
+                    "reframe_total": reframe_total,
+                    "maximum_scale": max_scale,
+                    "maximum_duration_seconds": max_duration,
                 },
             )
             check(
@@ -1077,15 +1380,22 @@ def verify_release(project_value: str | Path, release_id: str | None = None) -> 
                     "V1": len(timeline["segments"]),
                     "V2": manifest_counts.get(track_names["V2"], 0),
                     "T1": len(timeline["segments"]),
-                    "T2": len({s["chapter_id"] for s in timeline["segments"]}),
+                    "T2": _timeline_title_count(timeline, tokens),
                     "T3": fixed_counts["T3"],
                     "A1": len(timeline["segments"]),
                 }
+            heading_text_roles = {
+                str(entry.get("text") or ""): str(entry.get("role") or entry.get("kind") or "")
+                for entry in expected_title_entries
+            }
             try:
                 structural = verify_draft_structure(
                     draft_dir,
                     expected_clean=expected_clean,
                     expected_counts=expected_counts,
+                    expected_reframes=reframe_total,
+                    verify_master_style=True,
+                    heading_text_roles=heading_text_roles,
                 )
             except (UnicodeDecodeError, json.JSONDecodeError):
                 encrypted = True
@@ -1105,6 +1415,36 @@ def verify_release(project_value: str | Path, release_id: str | None = None) -> 
                     structural is not None and structural.get("all_materials_inside_and_exist") is True,
                     structural,
                 )
+            master_style_summary = (
+                (structural or {}).get("master_style")
+                or draft_summary.get("master_style_verification")
+            )
+            master_roles = (master_style_summary or {}).get("roles") or {}
+            expected_title_count = _timeline_title_count(timeline, tokens)
+            heading_checked = sum(
+                int((master_roles.get(role_name) or {}).get("checked_segments", 0))
+                for role_name in ("heading_1", "chapter", "heading_3")
+            )
+            heading_roles_ok = all(
+                (master_roles.get(role_name) or {}).get("ok") is True
+                for role_name in ("heading_1", "chapter", "heading_3")
+            )
+            master_style_ok = (
+                isinstance(master_style_summary, dict)
+                and master_style_summary.get("ok") is True
+                and (master_roles.get("subtitle") or {}).get("checked_segments", 0) > 0
+                and heading_roles_ok
+                and heading_checked == expected_title_count
+            )
+            check(
+                "剪映草稿继承锁定母版样式",
+                master_style_ok,
+                {
+                    "profile": (master_style_summary or {}).get("profile"),
+                    "roles": master_roles,
+                    "errors": (master_style_summary or {}).get("errors"),
+                },
+            )
             draft_summary = {
                 **(draft_summary or {}),
                 "encrypted_after_native_save": encrypted,
@@ -1120,6 +1460,11 @@ def verify_release(project_value: str | Path, release_id: str | None = None) -> 
         for v in voice_manifest.get("segments", [])
         if (v.get("audio") or {}).get("provider") == "windows"
     ]
+    actual_audio_segments = [
+        v.get("id")
+        for v in voice_manifest.get("segments", [])
+        if v.get("timing_source") == "actual_audio"
+    ]
     programmatic_final_video_provisional = False
     if final_voice == "jianying":
         confirmed = _voice_confirmation_valid(
@@ -1130,6 +1475,26 @@ def verify_release(project_value: str | Path, release_id: str | None = None) -> 
             draft_manifest_path,
         )
         programmatic_final_video_provisional = confirmed and bool(windows_voice_segments)
+        # Check timing_source: only when voice bridge was actually used (mapping exists).
+        overrides_path = root / ".demo-video" / "voice_overrides.json"
+        mapping_path = root / ".demo-video" / "voice_mapping.json"
+        mapping_sha = None
+        overrides_sha = voice_overrides_hash(project)
+        bridge_used = mapping_path.is_file()
+        non_actual: list[str | str] = []
+        if bridge_used:
+            non_actual = [
+                v.get("id")
+                for v in voice_manifest.get("segments", [])
+                if v.get("timing_source") != "actual_audio"
+            ]
+            mapping_sha = sha256_file(mapping_path)
+            if overrides_path.is_file():
+                overrides_payload = read_json(overrides_path)
+                if overrides_payload.get("mapping_sha256") != mapping_sha:
+                    non_actual.append(
+                        "映射哈希不一致（overrides.mapping_sha256 != voice_mapping.json）"
+                    )
         voice_gate = {
             "required": "剪映内指定音色",
             "provisional_voice": voice_actual_names,
@@ -1137,23 +1502,39 @@ def verify_release(project_value: str | Path, release_id: str | None = None) -> 
             "confirmed": confirmed,
             "confirmation": state.get("voice_confirmation"),
             "windows_voice_segments_remaining": windows_voice_segments,
+            "actual_audio_segments": actual_audio_segments,
+            "non_actual_audio_segments": non_actual,
+            "mapping_sha256": mapping_sha,
+            "overrides_sha256": overrides_sha,
             "programmatic_final_video_provisional": programmatic_final_video_provisional,
             "final_export_note": (
-                "程序化成片仍是 Windows 默认音色预览；终版请从剪映草稿导出（导出前禁用 T3）。"
+                "程序化成片仍是默认 TTS 参考骨架；音视频与字幕最终对齐，"
+                "须在剪映中手动完成并从剪映草稿导出（导出前禁用 T3）。"
                 if programmatic_final_video_provisional
-                else "程序化成片已使用导入后的终版配音。"
+                else "程序化成片已使用导入后的终版配音，但音视频与字幕"
+                "最终对齐仍须在剪映中手动完成并确认。"
             ),
         }
+        if bridge_used:
+            check(
+                "剪映音色已导入",
+                not non_actual,
+                f"仍有 {len(non_actual)} 段不是 actual_audio 计时："
+                f"{', '.join(non_actual[:5])}"
+                if non_actual
+                else "全部段均使用导入的剪映终版音色，按实际音频时长计时",
+            )
         check(
             "终版音色门控",
-            confirmed,
+            confirmed or (bridge_used and not non_actual),
             "当前 A1 是 Windows 默认音色；须由用户在剪映手动替换、保存并执行 native-voice-confirm"
-            if not confirmed
+            if not (confirmed or (bridge_used and not non_actual))
             else (
-                "用户已确认在当前草稿中替换并保存；程序化 MP4 仍为默认音色预览，"
-                "终版须从剪映导出"
+                "用户已确认在当前草稿替换、保存并手动对齐；程序化 MP4 仍为预览，"
+                "终版须从剪映导出并手动核对对齐"
                 if programmatic_final_video_provisional
-                else "用户已确认替换与保存，且程序化成片已使用导入的终版配音"
+                else "用户已确认替换、保存与手动对齐，程序化成片已使用"
+                "导入的终版配音，但最终对齐仍以剪映手动核对为准"
             ),
         )
     else:
@@ -1241,7 +1622,7 @@ def verify_release(project_value: str | Path, release_id: str | None = None) -> 
         "manual_review_note": (
             "自动报告只验证媒体规格、时序、术语映射、素材/版本来源、草稿分层和音色门控。"
             "自动扫描 0 命中不等于内容正确；必须由审阅人冷启动、静音、原速通看联络表/成片，"
-            "并在目标版本剪映中实际打开、播放、保存草稿后，"
+            "并在目标版本剪映中实际打开、播放、手动对齐音视频与字幕、原生保存草稿后，"
             "才能执行 approve-final。"
         ),
     }
@@ -1290,7 +1671,9 @@ def confirm_native_voice(project_value: str | Path, confirmed_by: str) -> dict[s
     state["voice_confirmation"] = {
         "confirmed_by": confirmed_by.strip(),
         "confirmed_at": now_utc(),
-        "text": "用户确认已在剪映中手动将 A1 替换为项目批准的剪映音色，并完成工程保存。",
+        "text": "用户确认已在剪映中手动将 A1 替换为项目批准的剪映音色，"
+        "并手动对齐音视频与字幕，完成工程原生保存。",
+        "alignment_confirmed": True,
         "release_id": contract["release_id"],
         "render_dir": str(render_dir_raw),
         "draft_dir": str(draft_dir),
@@ -1361,7 +1744,10 @@ def approve_final(project_value: str | Path, approved_by: str) -> dict[str, Any]
             draft_dir,
             draft_manifest_path,
         ):
-            raise GateError("剪映音色项目尚未对当前草稿完成人工音色确认")
+            raise GateError(
+                "剪映音色项目尚未对当前草稿完成人工音色确认，"
+                "且未确认已手动对齐音视频与字幕"
+            )
     if not approved_by.strip():
         raise GateError("必须填写最终审阅人")
 
@@ -1375,7 +1761,8 @@ def approve_final(project_value: str | Path, approved_by: str) -> dict[str, Any]
         "approved_at": approved_at,
         "statement": (
             "审阅人已通看/抽查成片，确认内容覆盖、业务表述、画面与声音符合批准的项目书；"
-            "并已在目标版本剪映中实际打开、播放、检查轨道和原生保存草稿。"
+            "并已在目标版本剪映中实际打开、播放、检查轨道、手动对齐音视频与字幕"
+            "并原生保存草稿。"
         ),
         "verify_report": verify_path,
         "verify_report_sha256": sha256_file(Path(verify_path)),
@@ -1394,7 +1781,9 @@ def approve_final(project_value: str | Path, approved_by: str) -> dict[str, Any]
     ]
     draft_content = next((p for p in draft_content_candidates if p.is_file()), None)
     provisional = bool(report.get("programmatic_final_video_provisional"))
-    output_role = "程序化预览成片（默认TTS，非终版音色）" if provisional else "正式成片"
+    output_role = (
+        "程序化预览成片（默认TTS，非终版音色）" if provisional else "程序化参考成片"
+    )
     artifacts = [
         _file_record(project_root, output_role, output_mp4),
         _file_record(project_root, "完整配音 WAV", Path(render_meta["full_wav"])),
@@ -1435,9 +1824,10 @@ def approve_final(project_value: str | Path, approved_by: str) -> dict[str, Any]
         "voice_confirmation": state.get("voice_confirmation"),
         "programmatic_final_video_provisional": provisional,
         "final_video_export_note": (
-            "程序化 MP4 仍是 Windows 默认音色预览；终版须从剪映草稿导出，且导出前禁用 T3 审校轨。"
+            "程序化 MP4 仅为默认 TTS 参考骨架；终版须从剪映草稿导出，"
+            "音视频与字幕最终对齐须在剪映手动完成，导出前禁用 T3 审校轨。"
             if provisional
-            else "程序化成片为当前批准终版。"
+            else "程序化 MP4 仅为参考骨架，音视频与字幕最终对齐须在剪映手动完成。"
         ),
         "render_dir": str(render_dir),
         "draft": {
@@ -1473,7 +1863,7 @@ def approve_final(project_value: str | Path, approved_by: str) -> dict[str, Any]
         f"- 最终审阅人：{approved_by.strip()}",
         f"- 批准时间：{approved_at}",
         f"- 终版音色：{project.get('voice', {}).get('final_voice', 'windows')}",
-        f"- 程序化成片状态：{'默认 TTS 预览，终版需从剪映导出' if provisional else '正式成片'}",
+        f"- 程序化成片状态：{'默认 TTS 预览，终版需从剪映导出' if provisional else '参考骨架，对齐需剪映手动完成'}",
         "",
         "## 核心文件",
         "",
@@ -1490,6 +1880,7 @@ def approve_final(project_value: str | Path, approved_by: str) -> dict[str, Any]
             "",
             "- 本轮没有压缩 ZIP。",
             "- 剪映草稿必须在目标版本剪映里实际打开、播放并原生保存；自动验证不能替代人工通看。",
+            "- 音视频与字幕的最终对齐须由审阅人在剪映中手动完成，Skill 不自动保证逐句对齐。",
             *(
                 ["- 程序化 MP4 为默认 TTS 预览，不是剪映人工替换音色后的终版；终版请从剪映草稿导出并禁用 T3。"]
                 if provisional

@@ -1,50 +1,95 @@
 from __future__ import annotations
 
 import json
-import os
-import shutil
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
-from .common import ASSETS, GateError, load_tokens, now_utc, read_json, write_json
+from .common import (
+    ASSETS,
+    GateError,
+    export_background_offset,
+    load_master_style,
+    require_master_font,
+    style_hash,
+    write_json,
+)
 
 
 PRESET_NAMES = {
-    "T1": ("subtitle", "T1_主字幕", "主字幕示例：请把讲解内容和字幕同步展示"),
-    "T2": ("chapter", "T2_章节标题", "3.1  标准任务分派"),
-    "T3": ("review", "T3_审校备注", "审校备注：不得进入正式导出"),
+    "T1": ("subtitle", "T1_主字幕", "【主字幕示例】 点击此处提交当前订单审批", 24),
+    "H1": ("heading_1", "H1_一级标题", "【一级标题示例】 智能调度演示系统", 25),
+    "T2": ("chapter", "T2_章节标题", "【流程示例】 01 订单审批流程演示", 24),
+    "H3": ("heading_3", "H3_三级标题", "【三级标题示例】 采场分配与溜井库存明细", 22),
+    "T3": ("review", "T3_审校备注", "审校备注：不得进入正式导出", 18),
 }
 
 
-def _cover(palette: dict[str, Any], text: str, target: Path, *, top: bool = False) -> None:
-    image = Image.new("RGB", (520, 220), ImageColor.getrgb(palette["background"]))
+def _rgb_float(hex_color: str) -> list[float]:
+    return [round(channel / 255.0, 12) for channel in ImageColor.getrgb(hex_color)]
+
+
+def _cover(
+    role: dict[str, Any],
+    text: str,
+    target: Path,
+    *,
+    key: str,
+    font_px: int,
+) -> None:
+    image = Image.new("RGB", (520, 220), (244, 246, 250))
     draw = ImageDraw.Draw(image)
-    font = ImageFont.truetype(str(ASSETS / "fonts" / load_tokens()["font"]["bold"]), 30 if top else 24)
+    font_file = require_master_font()
+    font = ImageFont.truetype(str(font_file), int(font_px))
     box = draw.textbbox((0, 0), text, font=font)
     while box[2] - box[0] > 460:
         text = text[:-2] + "…"
         box = draw.textbbox((0, 0), text, font=font)
-    x = (520 - (box[2] - box[0])) // 2
-    y = 48 if top else (220 - (box[3] - box[1])) // 2
-    draw.rounded_rectangle((x - 18, y - 12, x + (box[2] - box[0]) + 18, y + (box[3] - box[1]) + 12), radius=12, fill=ImageColor.getrgb(palette["background"]), outline="#546A8C")
-    draw.text((x, y), text, font=font, fill=palette["text_color"])
+    text_w = box[2] - box[0]
+    text_h = box[3] - box[1]
+    placement = role.get("placement")
+    placement_mode = placement.get("mode") if isinstance(placement, dict) else None
+    if placement_mode == "left_top":
+        x = int(round(float(placement["left_px"]) * 520.0 / 1920.0))
+        y = int(round(float(placement["top_px"]) * 220.0 / 1080.0))
+    elif placement_mode == "top_center":
+        x, y = max(8, (520 - text_w) // 2), int(
+            round(float(placement["top_px"]) * 220.0 / 1080.0)
+        )
+    elif key == "T3":
+        x, y = max(8, 520 - text_w - 24), 220 - text_h - 30
+    else:
+        x, y = max(8, (520 - text_w) // 2), 220 - text_h - 30
+    pad_x = max(8, int(round(font_px * 0.55)))
+    pad_y = max(6, int(round(font_px * 0.42)))
+    x = max(pad_x, min(520 - pad_x - text_w, x))
+    y = max(pad_y, min(220 - pad_y - text_h, y))
+    alpha = float(role["background_alpha"])
+    bg = ImageColor.getrgb(role["background"])
+    base = (244, 246, 250)
+    fill = tuple(int(round(alpha * c + (1.0 - alpha) * b)) for c, b in zip(bg, base))
+    draw.rounded_rectangle(
+        (x - pad_x, y - pad_y, x + text_w + pad_x, y + text_h + pad_y),
+        radius=10,
+        fill=fill,
+    )
+    draw.text((x, y - box[1]), text, font=font, fill=role["text_color"])
     image.save(target, quality=92)
 
 
 def _payload(
-    key: str,
-    palette: dict[str, Any],
+    role: dict[str, Any],
+    font_family: str,
     name: str,
     text: str,
     cover_name: str,
-    *,
-    font_family: str,
 ) -> dict[str, Any]:
-    # This mirrors Jianying 11.9 Text_V2 preset version 6 without machine-specific absolute paths.
-    color = palette["text_color"]
-    rgb = [v / 255 for v in ImageColor.getrgb(color)]
+    # Mirrors Jianying 11.9 Text_V2 preset version 6 using the locked master style.
+    color = role["text_color"]
+    rgb = _rgb_float(color)
+    vertical_offset = export_background_offset(float(role["frame_vertical_offset_ui"]))
+    horizontal_offset = export_background_offset(float(role["frame_horizontal_offset_ui"]))
     return {
         "content": text + "\n",
         "cover_image_path": cover_name,
@@ -56,7 +101,7 @@ def _payload(
         "name": name,
         "resources": [],
         "style": {
-            "alignment": 1,
+            "alignment": int(role["alignment"]),
             "arrange_checked": True,
             "border_color": "",
             "border_item_checked": False,
@@ -67,32 +112,32 @@ def _payload(
             "fixed_width": -1.0,
             "font_name": font_family,
             "font_resource_id": "",
-            "font_size": palette["jianying_font_size"],
-            "frame_alpha": palette["background_alpha"],
-            "frame_angle": min(1.0, palette["radius"] / 40.0),
-            "frame_color": palette["background"],
-            "frame_height": palette["jianying_frame_height"],
-            "frame_horizontal_offset": 0.0,
+            "font_size": role["font_size"],
+            "frame_alpha": role["background_alpha"],
+            "frame_angle": role["background_round_radius"],
+            "frame_color": role["background"],
+            "frame_height": role["frame_height"],
+            "frame_horizontal_offset": horizontal_offset,
             "frame_item_checked": True,
-            "frame_style": 1,
-            "frame_vertical_offset": palette["jianying_frame_vertical_offset"],
-            "frame_width": palette["jianying_frame_width"],
-            "global_alpha": 1.0,
-            "has_bold_width": key == "chapter",
-            "has_underline": False,
-            "italic_degree": 0,
-            "letter_spacing": 0.0,
-            "line_spacing": 0.02,
+            "frame_style": int(role["background_style"]),
+            "frame_vertical_offset": vertical_offset,
+            "frame_width": role["frame_width"],
+            "global_alpha": role["global_alpha"],
+            "has_bold_width": bool(role["has_bold_width"]),
+            "has_underline": bool(role["has_underline"]),
+            "italic_degree": role["italic_degree"],
+            "letter_spacing": role["letter_spacing"],
+            "line_spacing": role["line_spacing"],
             "position_size_checked": True,
-            "rotation": 0.0,
-            "scale_x": palette["jianying_scale"],
-            "scale_y": palette["jianying_scale"],
+            "rotation": role["rotation"],
+            "scale_x": role["scale_x"],
+            "scale_y": role["scale_y"],
             "shadow_checked": False,
-            "text_alpha": 1.0,
-            "transform_x": 0.0,
-            "transform_y": palette.get("jianying_transform_y", 0.0),
-            "type_setting": 0,
-            "uniform_scale_enabled": True,
+            "text_alpha": role["text_alpha"],
+            "transform_x": role["transform_x"],
+            "transform_y": role["transform_y"],
+            "type_setting": role["type_setting"],
+            "uniform_scale_enabled": bool(role["uniform_scale_enabled"]),
         },
         "type": 1,
         "version": 6,
@@ -100,65 +145,48 @@ def _payload(
 
 
 def build_asset_presets(root: Path | None = None) -> dict[str, Any]:
-    tokens = load_tokens()
+    master = load_master_style()
     target_root = Path(root) if root is not None else ASSETS / "jianying" / "presets"
     target_root.mkdir(parents=True, exist_ok=True)
     manifest: dict[str, Any] = {
-        "schema": 1,
+        "schema": 3,
         "format": "JianyingPro Text_V2 version 6 (validated on 11.9.3.14945)",
-        "font": tokens["font"]["family"],
+        "style_profile": master["profile"],
+        "style_hash": style_hash(),
+        "font": master["font"]["family"],
+        "heading_levels": {"1": "heading_1", "2": "chapter", "3": "heading_3"},
         "presets": [],
     }
-    for key, (palette_name, name, sample) in PRESET_NAMES.items():
-        palette = tokens[palette_name]
+    for key, (role_name, name, sample, font_px) in PRESET_NAMES.items():
+        role = master["roles"][role_name]
         cover = target_root / f"{name}_cover.jpg"
-        _cover(palette, sample, cover, top=(key == "T2"))
+        _cover(role, sample, cover, key=key, font_px=font_px)
         preset = target_root / f"{name}.textpreset"
         payload = _payload(
-            palette_name,
-            palette,
+            role,
+            master["font"]["family"],
             name,
             sample,
             cover.name,
-            font_family=tokens["font"]["family"],
         )
         preset.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         manifest["presets"].append({
             "key": key,
+            "role": role_name,
             "name": name,
             "file": preset.name,
             "cover": cover.name,
-            "font": tokens["font"]["family"],
+            "font": master["font"]["family"],
+            "heading_level": role.get("heading_level"),
+            "anchor": role.get("placement"),
         })
     write_json(target_root / "manifest.json", manifest)
     return manifest
 
 
 def install_presets(*, backup: bool = True) -> dict[str, Any]:
-    build_asset_presets()
-    src = ASSETS / "jianying" / "presets"
-    local_value = os.environ.get("LOCALAPPDATA")
-    if not local_value:
-        raise GateError("缺少 LOCALAPPDATA，无法定位剪映预设目录。")
-    local = Path(local_value)
-    target = local / "JianyingPro" / "User Data" / "Presets" / "Text_V2"
-    target.mkdir(parents=True, exist_ok=True)
-    backup_dir = None
-    if backup and target.exists():
-        backup_dir = target.with_name(f"Text_V2.backup-{now_utc().replace(':', '-')}")
-        shutil.copytree(target, backup_dir)
-    installed = []
-    for preset in src.glob("*.textpreset"):
-        payload = read_json(preset)
-        cover_name = Path(payload["cover_image_path"]).name
-        target_cover = target / cover_name
-        shutil.copy2(src / cover_name, target_cover)
-        payload["cover_image_path"] = target_cover.as_posix()
-        (target / preset.name).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        installed.append(str(target / preset.name))
-    return {
-        "target": str(target),
-        "backup": str(backup_dir) if backup_dir else None,
-        "installed": installed,
-        "note": "预设不使用加密草稿，也不会绕过剪映功能。首次使用前先退出并重开剪映。",
-    }
+    raise GateError(
+        "用户母版草稿与剪映原生预设为只读基准，禁止覆盖或重新安装。"
+        "草稿生成时已直接写入锁定母版样式；如需导出随 Skill 分发的样式资产，"
+        "请运行 `dv presets`（不带 --install）。"
+    )

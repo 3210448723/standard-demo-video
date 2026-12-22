@@ -29,6 +29,7 @@ from dvlib.draft import make_draft  # noqa: E402
 from dvlib.verify import approve_final, confirm_native_voice, verify_release  # noqa: E402
 from dvlib.obs_setup import enumerate_monitors, setup_obs  # noqa: E402
 from dvlib.presets import build_asset_presets, install_presets  # noqa: E402
+from dvlib.voice_matcher import prepare_jianying_voice  # noqa: E402
 from dvlib.contract import (  # noqa: E402
     PROJECT_LOCKED_COMMANDS,
     build_contract,
@@ -78,6 +79,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--wav", required=True)
     p.add_argument("--voice-name", default="剪映导出音色")
 
+    p = sub.add_parser("prepare-jianying-voice", help="采集剪映导出的终版音色，按生成顺序或时长排序绑定到各段，审阅后写入配音覆盖")
+    p.add_argument("project")
+    p.add_argument("--draft", help="剪映草稿目录（含 textReading/ 子目录）")
+    p.add_argument("--voice-dir", help="手动导出的 WAV 目录")
+    p.add_argument("--voice-name", default="新闻女声")
+    p.add_argument("--order", help="按生成顺序指定 segment_id，逗号分隔（如 S401-001,S401-002,...）")
+    p.add_argument("--binding", choices=["auto", "order", "duration"], default="auto", help="绑定方式：auto 优先顺序否则时长排序；order 强制顺序；duration 强制时长排序")
+    p.add_argument("--tie-break", help="时长排序遇到时长相同片段时，显式指定歧义段对应片段：SID:candidate文件名，逗号分隔（如 S402-001:candidate_xxx.wav,S403-007:candidate_yyy.wav）")
+    p.add_argument("--apply", action="store_true", help="审阅通过后写入配音覆盖（需配合 --approved-by）")
+    p.add_argument("--approved-by", default="")
+
     p = sub.add_parser("render", help="合成成片、字幕、完整 WAV 和分轨资源")
     p.add_argument("project")
     p.add_argument("--release")
@@ -92,7 +104,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("project")
     p.add_argument("--release")
 
-    p = sub.add_parser("native-voice-confirm", help="记录用户已在剪映中替换并保存指定音色")
+    p = sub.add_parser(
+        "native-voice-confirm",
+        help="记录用户已在剪映替换音色并手动对齐音视频与字幕",
+    )
     p.add_argument("project")
     p.add_argument("--by", required=True)
 
@@ -110,8 +125,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--apply", action="store_true")
     p.add_argument("--list-monitors", action="store_true")
 
-    p = sub.add_parser("presets", help="生成或安装剪映预设")
-    p.add_argument("--install", action="store_true")
+    p = sub.add_parser("presets", help="生成随 Skill 分发的文本预设资产（只读基准，不写入剪映）")
+    p.add_argument("--install", action="store_true", help="已禁用；原生预设只读，运行会被门控拒绝")
 
     p = sub.add_parser("contract", help="输出由代码与测试维护的机器可读契约与外部 Skill 目录")
     p.add_argument("--json", action="store_true", help="输出完整 JSON 契约")
@@ -200,6 +215,32 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             result = import_voice_segment(args.project, args.segment, args.wav, voice_name=args.voice_name)
             print_json(result)
             return 0
+    if args.command == "prepare-jianying-voice":
+        order = [x.strip() for x in args.order.split(",") if x.strip()] if args.order else None
+        tie_break: dict[str, str] | None = None
+        if args.tie_break:
+            tie_break = {}
+            for pair in args.tie_break.split(","):
+                pair = pair.strip()
+                if not pair or ":" not in pair:
+                    raise GateError(
+                        f"--tie-break 格式错误：{pair!r}；应为 SID:candidate文件名。"
+                    )
+                sid, _, name = pair.partition(":")
+                tie_break[sid.strip()] = name.strip()
+        result = prepare_jianying_voice(
+            args.project,
+            draft_dir=args.draft,
+            voice_dir=args.voice_dir,
+            voice_name=args.voice_name,
+            apply=args.apply,
+            approved_by=args.approved_by,
+            order=order,
+            binding=args.binding,
+            tie_break=tie_break,
+        )
+        print_json(result)
+        return 0
     if args.command == "render":
             result = render_release(args.project, args.release)
             print_json(result)

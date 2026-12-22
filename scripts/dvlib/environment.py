@@ -13,7 +13,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from .common import ASSETS, DVError, SKILL_ROOT, now_utc, stable_hash
+from .common import (
+    ASSETS,
+    DVError,
+    EnvironmentDriftError,
+    GateError,
+    SKILL_ROOT,
+    load_master_style,
+    now_utc,
+    resolve_master_font,
+    stable_hash,
+)
 from .config import describe_config, get_value
 from .tts_windows import list_voices, select_voice
 
@@ -146,7 +156,7 @@ def probe_app_url(
     *,
     chrome: Path | None,
 ) -> dict[str, Any]:
-    """Probe the approved entry page without ignoring certificate or HTTP failures."""
+    """Probe the approved entry page with strict TLS, or an explicit origin SPKI pin."""
     env = project.get("environment", {}) or {}
     route = env.get("capture_route", "browser")
     url = str(env.get("app_url") or "").strip()
@@ -169,6 +179,15 @@ def probe_app_url(
         if ref.is_file():
             reference_sig = theme_signature(ref)
 
+    from .tls_pin import browser_launch_args, ensure_pinned_origin, pinned_origin
+
+    pin_configured = pinned_origin(project) is not None
+    launch_args = [
+        "--no-first-run",
+        "--disable-default-apps",
+        "--disable-features=Translate,MediaRouter",
+        "--force-device-scale-factor=1",
+    ]
     probe: dict[str, Any] = {
         "checked": True,
         "ok": False,
@@ -184,19 +203,18 @@ def probe_app_url(
         "auth_expected": auth_expected,
         "auth_deferred": False,
         "theme": {"reference": reference_sig, "captured": None, "consistent": None, "reasons": []},
+        "tls": {"mode": "spki_pin" if pin_configured else "strict", "ok": None},
         "error": None,
     }
     try:
+        if pin_configured:
+            launch_args.extend(browser_launch_args(project))
+            probe["tls"]["ok"] = True
         with sync_playwright() as pw:
             browser = pw.chromium.launch(
                 headless=True,
                 executable_path=str(chrome),
-                args=[
-                    "--no-first-run",
-                    "--disable-default-apps",
-                    "--disable-features=Translate,MediaRouter",
-                    "--force-device-scale-factor=1",
-                ],
+                args=launch_args,
             )
             context = browser.new_context(
                 viewport={"width": 1920, "height": 1080},
@@ -209,6 +227,15 @@ def probe_app_url(
             page.set_default_timeout(15000)
             try:
                 response = page.goto(url, wait_until="domcontentloaded", timeout=15000)
+                ensure_pinned_origin(project, page.url)
+                try:
+                    page.wait_for_function(
+                        "() => ((document.body && document.body.innerText) || '').trim().length > 0",
+                        timeout=6000,
+                    )
+                except PlaywrightError:
+                    # 空白页仍由下方 body_length 门控判为失败。
+                    pass
                 body = page.locator("body").inner_text(timeout=15000)
                 probe.update(
                     {
@@ -268,6 +295,12 @@ def probe_app_url(
             finally:
                 context.close()
                 browser.close()
+    except EnvironmentDriftError as exc:
+        probe["tls"]["ok"] = False
+        probe["error"] = str(exc)
+    except GateError as exc:
+        probe["tls"]["ok"] = False
+        probe["error"] = str(exc)
     except PlaywrightError as exc:
         probe["error"] = str(exc)
     except Exception as exc:
@@ -285,12 +318,12 @@ def detect_environment(project: dict[str, Any]) -> dict[str, Any]:
     deps = detect_dependencies()
     token_path = ASSETS / "styles" / "tokens.json"
     tokens = json.loads(token_path.read_text(encoding="utf-8"))
+    master = load_master_style()
+    master_font = resolve_master_font()
     fonts = ASSETS / "fonts"
-    font_regular = fonts / tokens["font"]["regular"]
-    font_bold = fonts / tokens["font"]["bold"]
-    local_fonts = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/Fonts"
-    installed_regular = local_fonts / tokens["font"]["regular"]
-    installed_bold = local_fonts / tokens["font"]["bold"]
+    bundled = tokens["font"].get("bundled_reference_only", {})
+    font_regular = fonts / str(bundled.get("regular") or "")
+    font_bold = fonts / str(bundled.get("bold") or "")
 
     voices: list[dict[str, str]] = []
     voice_error = None
@@ -349,17 +382,14 @@ def detect_environment(project: dict[str, Any]) -> dict[str, Any]:
             "why": "用于归一化、合成、验证和生成视频",
             "fix": "在 Skill 根目录运行 scripts/bootstrap.ps1，让 imageio-ffmpeg 自动提供 FFmpeg；也可在 .env 设置 DV_FFMPEG 指向本机 ffmpeg.exe。",
         })
-    if not (font_regular.is_file() and font_bold.is_file()):
+    if master_font is None or master_font.name not in {
+        master["font"]["resource"],
+        master["font"]["fallback_resource"],
+    }:
         missing.append({
-            "item": "Skill 内置 Noto Sans CJK 字体",
-            "why": "字幕、标题和剪映预设依赖同一套字体文件",
-            "fix": "重新获取完整 Skill；不要只复制 SKILL.md 或 scripts 目录。",
-        })
-    elif not (installed_regular.is_file() and installed_bold.is_file()):
-        missing.append({
-            "item": "剪映可用的 Noto Sans CJK 字体",
-            "why": "Skill 渲染器可直接读取内置字体，但剪映文本轨需要 Windows 用户字体目录中实际安装后才能稳定显示同一字体",
-            "fix": "在 PowerShell 运行 <Skill目录>\\scripts\\install_font.ps1，然后完全退出并重开剪映。",
+            "item": "母版所用系统中文字体",
+            "why": "母版和原生剪映预设使用系统字体（剪映 zh-hans.ttf 或微软雅黑），不能静默替换为 Noto",
+            "fix": "安装剪映专业版或 Windows 中文字体（微软雅黑）；不要用 Noto 覆盖母版字体。",
         })
     if voice_error:
         missing.append({
@@ -406,12 +436,18 @@ def detect_environment(project: dict[str, Any]) -> dict[str, Any]:
     preset_dir = local_base / "JianyingPro/User Data/Presets/Text_V2" if local_base else None
     preset_installed = False
     if preset_dir:
-        names = ("T1_主字幕.textpreset", "T2_章节标题.textpreset", "T3_审校备注.textpreset")
+        names = (
+            "T1_主字幕.textpreset",
+            "H1_一级标题.textpreset",
+            "T2_章节标题.textpreset",
+            "H3_三级标题.textpreset",
+            "T3_审校备注.textpreset",
+        )
         if all((preset_dir / name).is_file() for name in names):
             try:
                 preset_installed = all(
                     json.loads((preset_dir / name).read_text(encoding="utf-8"))["style"]["font_name"]
-                    == tokens["font"]["family"]
+                    == master["font"]["family"]
                     for name in names
                 )
             except Exception:
@@ -426,9 +462,9 @@ def detect_environment(project: dict[str, Any]) -> dict[str, Any]:
         })
     if not preset_installed:
         warnings.append({
-            "item": "剪映标准文本预设",
-            "why": "草稿本身可直接生成，但剪映界面中的 T1/T2/T3 标准预设尚未写入本机。",
-            "fix": "需要统一预设时运行 `dv presets --install`，随后完全退出并重开剪映。",
+            "item": "Skill 同名文本预设",
+            "why": "不影响草稿生成；母版样式已内置于草稿，且不会自动覆盖用户的原生预设。",
+            "fix": "原生预设与母版草稿均只读；`dv presets --install` 已禁用，草稿直接写入锁定母版样式。",
         })
 
     from .draft import default_draft_root
@@ -464,8 +500,14 @@ def detect_environment(project: dict[str, Any]) -> dict[str, Any]:
         "fonts": {
             "regular": str(font_regular),
             "bold": str(font_bold),
-            "ok": font_regular.is_file() and font_bold.is_file(),
-            "installed_for_windows": installed_regular.is_file() and installed_bold.is_file(),
+            "bundled_reference_only_ok": font_regular.is_file() and font_bold.is_file(),
+            "master_font": str(master_font) if master_font else None,
+            "master_font_family": master["font"]["family"],
+            "master_font_ok": master_font is not None
+            and master_font.name in {
+                master["font"]["resource"],
+                master["font"]["fallback_resource"],
+            },
         },
         "jianying_presets_installed": preset_installed,
         "warnings": warnings,
@@ -505,7 +547,7 @@ def format_preflight(report: dict[str, Any]) -> str:
         + (f" ({report['jianying']['version']})" if report["jianying"]["version"] else ""),
         f"Windows TTS：{(report['selected_voice'] or {}).get('name', '未选定')}",
         f"已检测到 {len(report['voices'])} 个 Windows 语音",
-        f"剪映标准预设：{'已安装' if report['jianying_presets_installed'] else '未安装（可运行 dv.py presets --install）'}",
+        f"Skill 同名剪映预设：{'存在' if report['jianying_presets_installed'] else '未安装（不影响草稿；原生预设只读，不覆盖）'}",
     ]
     probe = report.get("app_probe") or {}
     if probe.get("checked"):

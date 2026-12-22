@@ -6,9 +6,9 @@
 
 - 固定流程与门控：`init → validate/preflight → 人工审批 → freeze → record → voice → render → draft → verify → 人工实机验收 → approve-final`
 - 两条录制路线：Playwright 隔离后台录制网页，或生成 OBS 工程并由人工实机录制桌面
-- 统一规格：1920×1080、30fps、CFR、H.264/yuv420p、Rec.709；字幕、章节标题、重点框、再取景、光标和审校备注分层管理
-- 可编辑剪映草稿：T1/T2/T3 文本预设、V1 干净底轨、V2 叠加层、A1 配音和可追溯 manifest
-- 自动验收：媒体规格、时间线、配音、哈希、盖印、主题、响度、草稿结构和人工验收清单
+- 统一规格：1920×1080、30fps、CFR、H.264/yuv420p、Rec.709；字幕、三级标题、重点框、再取景、光标和审校备注分层管理
+- 可编辑剪映草稿：T1/H1/T2/H3/T3 锁定母版与固定锚点样式、V1 干净底轨、V2 透明重点框/显式再取景、A1 配音和可追溯 manifest
+- 自动验收：媒体规格、时间线、配音、哈希、盖印、主题、响度、母版样式逐字段与封面视觉基准、V2 再取景门控和人工验收清单
 - 脱敏与可移植：本机路径和凭据统一放入被忽略的 `.env`；仓库只包含通用样例、字体、OBS/剪映模板与公开参考登记
 
 完整执行规范见 [SKILL.md](SKILL.md)，深入规则见 [references/](references/)。
@@ -20,6 +20,7 @@
 - Google Chrome 或 Microsoft Edge（后台浏览器路线）
 - OBS Studio（仅 `capture_route: obs` 时）
 - 剪映专业版（生成、打开和验证本地草稿）
+- 剪映系统字体 `zh-hans.ttf` 或 Windows 微软雅黑（母版 T1/H1/T2/H3/T3 默认字体，不静默回退 Noto）
 - 中文 Windows TTS 语音
 - Python 依赖由 `scripts/bootstrap.ps1` 安装；FFmpeg 由固定版本的 `imageio-ffmpeg` 自动提供，不再提交约 100MB 的可执行文件
 
@@ -97,7 +98,7 @@ DEMO_PASSWORD=your-local-password
 ```powershell
 .\dv.cmd contract --json
 .\dv.cmd obs-setup <输出目录> --list-monitors
-.\dv.cmd presets --install
+.\dv.cmd presets
 .\dv.cmd status <项目目录>
 ```
 
@@ -123,13 +124,13 @@ standard-demo-video/
 ├─ dv.cmd                    # 统一命令入口
 ├─ agents/                   # Skill 界面元数据
 ├─ assets/
-│  ├─ fonts/                 # Noto Sans CJK SC 及 OFL 许可
+│  ├─ fonts/                 # 可选的 Noto Sans CJK SC 参考资产及 OFL 许可（非母版默认字体）
 │  ├─ fixtures/              # 通用脱敏烟雾测试页面
-│  ├─ jianying/presets/      # T1/T2/T3 文本预设与封面
+│  ├─ jianying/presets/      # T1/H1/T2/H3/T3 文本预设与封面
 │  ├─ obs/                   # OBS 1080p30 Profile / Scene 模板
 │  ├─ project/               # 项目书模板
 │  ├─ research/              # 外部 Skill 登记表
-│  ├─ styles/                # 唯一视觉与阈值配置 tokens.json
+│  ├─ styles/                # tokens.json + jianying-master.json（母版只读基准）
 │  └─ THIRD_PARTY.md         # 第三方组件说明
 ├─ references/               # 制作、环境、验收与调研规范
 ├─ scripts/                  # dv.py、dvlib 与平台脚本
@@ -140,5 +141,5 @@ standard-demo-video/
 
 - 不提交 `.env`、`.venv`、运行态 `.demo-video`、个人绝对路径、真实账号密码、业务数据、成片媒体或本地 FFmpeg 二进制。
 - 外部公开 Skill 仅作为外链参考和按需工具，不是运行时依赖；不会自动安装、自动联网或上传素材。
-- 第三方组件及许可：Noto Sans CJK 字体见 `assets/fonts/OFL.txt`，内置剪映草稿库见 `scripts/vendor/LICENSE`，`imageio-ffmpeg` 为 BSD-2-Clause 依赖。
+- 第三方组件及许可：随 Skill 保留的参考字体 Noto Sans CJK 见 `assets/fonts/OFL.txt`（不覆盖剪映母版默认系统字体），内置剪映草稿库见 `scripts/vendor/LICENSE`，`imageio-ffmpeg` 为 BSD-2-Clause 依赖。
 - 除上述第三方组件外，本仓库未额外声明首方代码的再分发许可证；如需开放复用，请在仓库中补充 `LICENSE`。
